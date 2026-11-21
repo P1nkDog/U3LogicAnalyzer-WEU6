@@ -40,8 +40,8 @@
 #### Step 3：编译并下载 APP 主程序固件到 MCU
 1. 用 MounRiver Studio 打开 APP 工程文件：
    `firmware/CH32H417_Logic_Analyzer_APP/CH32H417_Logic_Analyzer.wvsln`
-2. **注意编译顺序**：在左侧工程列表中，**先选中 `V3F` 工程进行编译，再选中 `V5F` 工程进行编译**。编译完成后，构建脚本会自动将双核镜像合并输出为最终升级文件：
-   `firmware/CH32H417_Logic_Analyzer_APP/V5F/obj/CH32H417_Logic_Analyzer_APP.bin`（大小固定为 `133,016` 字节）
+2. **注意编译顺序**：在左侧工程列表中，**先选中 `V3F` 工程进行编译，再选中 `V5F` 工程进行编译**。编译完成后，**MounRiver 工程自身的构建步骤**会自动将双核镜像合并输出为最终升级文件：
+   `firmware/CH32H417_Logic_Analyzer_APP/V5F/obj/CH32H417_Logic_Analyzer_APP.bin`（固定为 `133,016` 字节 = V3F `10,828` B + `0xFF` 填充至 `0x1A000` + V5F `26,520` B）
    > 💡 **提示**：同样地，若遇到 `No rule to make target` 报错，分别对 `V3F` 和 `V5F` 右键 **Clean** 后按“先 V3F、后 V5F”的顺序重新编译即可。
 3. 安装并打开 PC 端逻辑分析仪上位机软件 **U3LogicAnalyzer**（`pre0v5` 版本），通过 USB 3.0 数据线将逻辑分析仪连接至电脑。
 4. 点击上位机顶部菜单栏 **帮助 → 固件升级**，选择刚才生成的合并版 APP 固件（`CH32H417_Logic_Analyzer_APP.bin`），点击升级并等待进度条完成。
@@ -58,12 +58,22 @@ APP 固件升级完成后，设备会自动复位并被识别为逻辑分析仪�
 # 1. 标准化构建路径
 python tools/fix_mrs_paths.py
 
-# 2. 先编译 V3F，再编译 V5F（V5F 构建完成后会自动合并生成 APP 升级包）
+# 2. 先编译 V3F，再编译 V5F（命令行只产出 V3F.bin / V5F.bin，不会自动合并升级包）
 mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V3F/obj clean
 mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V3F/obj -B all
 mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj clean
 mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj -B all
 ```
+
+> ⚠️ **命令行构建不产出合并升级包**：`mingw32-make` 只会生成
+> `V3F/obj/CH32H417_Logic_Analyzer_V3F.bin`（`10,828` B）与
+> `V5F/obj/CH32H417_Logic_Analyzer_V5F.bin`（`26,520` B）。
+> 双核合并是 **MounRiver 工程自身的构建步骤**（见 `V5F/CH32H417_Logic_Analyzer_V5F.wvproj`
+> 中的 `target_path`，指向 `obj/CH32H417_Logic_Analyzer_APP.bin`），并不在 `obj/makefile` 里，
+> 因此命令行不会刷新该文件。
+>
+> 若要用命令行出升级包，需自行拼接：`V3F.bin` 置于偏移 `0x00000`，以 `0xFF` 填充至 `0x1A000`，
+> 再接 `V5F.bin`，结果固定为 `133,016` 字节；或直接用 MRS 图形界面执行一次 Build 生成。
 </details>
 
 ---
@@ -142,7 +152,7 @@ The logic analyzer consists of two MCU projects (**IAP bootloader** and **APP ma
 
 #### Step 3: Build & Upgrade APP Firmware via USB
 1. Open `firmware/CH32H417_Logic_Analyzer_APP/CH32H417_Logic_Analyzer.wvsln` in MounRiver Studio.
-2. **Build `V3F` first, then build `V5F`**. The post-build step automatically merges both cores into `V5F/obj/CH32H417_Logic_Analyzer_APP.bin` (`133,016` bytes).
+2. **Build `V3F` first, then build `V5F`**. The MounRiver project's own build step then merges both cores into `V5F/obj/CH32H417_Logic_Analyzer_APP.bin` (`133,016` bytes). Note that `mingw32-make` alone does **not** produce this merged image — it only emits `V3F.bin` (`10,828` B) and `V5F.bin` (`26,520` B); see the collapsed CLI section in the Chinese part for the manual concatenation recipe.
 3. Install and launch the **U3LogicAnalyzer** (`pre0v5`) host software, connect the board over USB 3.0, go to **Help → Firmware Upgrade**, and select `CH32H417_Logic_Analyzer_APP.bin`.
 
 #### Step 4: Ready to Use
