@@ -1,4 +1,5 @@
 -arm:${eclipse_home}\toolchain\arm-none-eabi-gcc\bin
+BuildOrder=CH32H417_Logic_Analyzer_V3F,CH32H417_Logic_Analyzer_V5F
 -build:${eclipse_home}\toolchain\Build Tools\bin
 -openocd name:openocd.exe
 -openocd path:${eclipse_home}\toolchain\OpenOCD\bin
