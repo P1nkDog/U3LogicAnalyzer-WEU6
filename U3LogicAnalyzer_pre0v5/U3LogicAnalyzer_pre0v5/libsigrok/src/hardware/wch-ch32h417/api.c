@@ -45,6 +45,7 @@ static const uint32_t devopts[] = {
 	SR_CONF_CONTINUOUS,
 	SR_CONF_LIMIT_FRAMES | SR_CONF_GET | SR_CONF_SET,
 	SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET,
+	SR_CONF_LIMIT_MSEC | SR_CONF_GET | SR_CONF_SET,
 	SR_CONF_CONN | SR_CONF_GET,
 	SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
 	SR_CONF_TRIGGER_MATCH | SR_CONF_LIST,
@@ -74,54 +75,6 @@ static const int32_t trigger_matches[] = {
 	SR_TRIGGER_RISING,
 	SR_TRIGGER_FALLING,
 	SR_TRIGGER_EDGE,
-};
-
-/* 逻辑分析仪采样率 - USB 3.0 (最高200MHz) */
-static const uint64_t logic_samplerates_usb3[] = {
-	SR_MHZ(200),
-	SR_MHZ(187.5),
-	SR_MHZ(175),
-	SR_MHZ(162.5),
-	SR_MHZ(156.25),
-	SR_MHZ(150),
-	SR_MHZ(137.5),
-	SR_MHZ(125),
-	SR_MHZ(112.5),
-	SR_MHZ(100),
-	SR_MHZ(93.75),
-	SR_MHZ(87.5),
-	SR_MHZ(81.5),
-	SR_MHZ(75.125),
-	SR_MHZ(75),	
-	SR_MHZ(68.75),
-	SR_MHZ(50),
-	SR_MHZ(40),
-	SR_MHZ(25),
-	SR_MHZ(20),
-	SR_MHZ(16),
-	SR_MHZ(12.5),
-	SR_MHZ(10),
-	SR_MHZ(8),
-	SR_MHZ(6.25),
-};
-
-/* 逻辑分析仪采样率 - USB 2.0 16通道 (最高20MHz) */
-static const uint64_t logic_samplerates_usb2_16ch[] = {
-	SR_MHZ(20),
-};
-
-/* 逻辑分析仪采样率 - USB 2.0 8通道 (最高40MHz) */
-static const uint64_t logic_samplerates_usb2_8ch[] = {
-	SR_MHZ(40),
-};
-
-/* ADC采样率 */
-static const uint64_t adc_samplerates[] = {
-	SR_MHZ(20),
-	SR_MHZ(16),
-	SR_MHZ(13.33),
-	SR_MHZ(11.43),
-	SR_MHZ(10),
 };
 
 /* 工作模式名称 */
@@ -184,12 +137,14 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 	int ret, i, j;
 	int num_logic_channels, num_analog_channels;
 	const char *conn;
+	int target_index = -1;
 	char connection_id[64];
 	char channel_name[16];
 	void *handle;
 	unsigned long usb_id;
 	uint16_t vid, pid;
 
+	(void)drvc;
 	drvc = di->context;
 
 	conn = NULL;
@@ -201,6 +156,22 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 		case SR_CONF_CONN:
 			conn = g_variant_get_string(src->data, NULL);
 			break;
+		}
+	}
+
+	if (conn && conn[0])
+	{
+		int parsed_idx = -1;
+		if (sscanf(conn, "ch375/%d", &parsed_idx) == 1 &&
+			parsed_idx >= 0 && parsed_idx < CH375_MAX_NUMBER)
+		{
+			target_index = parsed_idx;
+		}
+		else
+		{
+			sr_err("Invalid SR_CONF_CONN format '%s' (expected 'ch375/<0..%d>')",
+				   conn, CH375_MAX_NUMBER - 1);
+			return NULL;
 		}
 	}
 
@@ -216,6 +187,9 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 
 	for (i = 0; i < CH375_MAX_NUMBER; i++)
 	{
+		if (target_index >= 0 && i != target_index)
+			continue;
+
 		handle = ch375_open_device(i);
 		if (handle == CH375_INVALID_HANDLE)
 			continue;
@@ -224,13 +198,13 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 		vid = (uint16_t)(usb_id & 0xFFFF);
 		pid = (uint16_t)(usb_id >> 16);
 
+		/* 探测完毕后立即关闭句柄，避免 scan() 泄漏打开的设备句柄 (B14) */
+		ch375_close_device(i);
+
 		sr_dbg("Found device at index %d: VID=0x%04x, PID=0x%04x", i, vid, pid);
 
 		if (!is_plausible(vid, pid))
-		{
-			ch375_close_device(i);
 			continue;
-		}
 
 		prof = NULL;
 		for (j = 0; supported_devices[j].vid; j++)
@@ -244,10 +218,7 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 		}
 
 		if (!prof)
-		{
-			ch375_close_device(i);
 			continue;
-		}
 
 		snprintf(connection_id, sizeof(connection_id), "ch375/%d", i);
 
@@ -289,7 +260,7 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 		devc = ch32h417_dev_new();
 		devc->profile = prof;
 		devc->device_index = i;
-		devc->device_handle = handle;
+		devc->device_handle = NULL; /* 由 dev_open() 统一打开 */
 		sdi->priv = devc;
 
 		sdi->inst_type = SR_INST_USB;
@@ -299,10 +270,6 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 		devices = g_slist_append(devices, sdi);
 
 		sr_info("Found CH32H417 device at index %d", i);
-
-		ch375_init_comm_params(devc);
-
-		break;
 	}
 
 	return std_scan_complete(di, devices);
@@ -311,7 +278,7 @@ static GSList *scan(struct sr_dev_driver *di, GSList *options)
 /* 清理设备 */
 static int dev_clear(const struct sr_dev_driver *di)
 {
-	return std_dev_clear(di);
+	return std_dev_clear_with_callback(di, ch32h417_dev_clear_priv);
 }
 
 /* 打开设备 */
@@ -341,23 +308,25 @@ static int dev_open(struct sr_dev_inst *sdi)
 		ch375_init_comm_params(devc);
 	}
 
+	/* 无论当前处于逻辑还是 ADC 模式，均无条件探测 USB 速度 (B12) */
+	devc->is_usb2 = ch32h417_detect_usb_speed(sdi);
+
 	if (devc->mode == MODE_LOGIC_ANALYZER)
 	{
-		devc->is_usb2 = ch32h417_detect_usb_speed(sdi);
 		if (devc->is_usb2)
 		{
 			if (devc->num_channels == 16) {
-				devc->samplerates = logic_samplerates_usb2_16ch;
-				devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_16ch);
+				devc->samplerates = ch32h417_logic_samplerates_usb2_16ch;
+				devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_16ch;
 			} else {
-				devc->samplerates = logic_samplerates_usb2_8ch;
-				devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_8ch);
+				devc->samplerates = ch32h417_logic_samplerates_usb2_8ch;
+				devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_8ch;
 			}
 		}
 		else
 		{
-			devc->samplerates = logic_samplerates_usb3;
-			devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb3);
+			devc->samplerates = ch32h417_logic_samplerates_usb3;
+			devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb3;
 		}
 		devc->cur_samplerate = devc->samplerates[0];
 	}
@@ -416,6 +385,9 @@ static int config_get(uint32_t key, GVariant **data,
 		break;
 	case SR_CONF_LIMIT_SAMPLES:
 		*data = g_variant_new_uint64(devc->limit_samples);
+		break;
+	case SR_CONF_LIMIT_MSEC:
+		*data = g_variant_new_uint64(devc->timeout_ms);
 		break;
 	case SR_CONF_SAMPLERATE:
 		*data = g_variant_new_uint64(devc->cur_samplerate);
@@ -496,9 +468,20 @@ static int config_set(uint32_t key, GVariant *data,
 	case SR_CONF_LIMIT_SAMPLES:
 		devc->limit_samples = g_variant_get_uint64(data);
 		break;
-	case SR_CONF_CAPTURE_RATIO:
-		devc->capture_ratio = g_variant_get_uint64(data);
+	case SR_CONF_LIMIT_MSEC:
+		devc->timeout_ms = g_variant_get_uint64(data);
 		break;
+	case SR_CONF_CAPTURE_RATIO:
+	{
+		uint64_t ratio = g_variant_get_uint64(data);
+		if (ratio > 100)
+		{
+			sr_err("Invalid capture ratio: %" PRIu64 " (must be 0-100)", ratio);
+			return SR_ERR_ARG;
+		}
+		devc->capture_ratio = ratio;
+	}
+	break;
 	case SR_CONF_NUM_LOGIC_CHANNELS:
 	{
 		uint64_t num = g_variant_get_uint64(data);
@@ -515,11 +498,11 @@ static int config_set(uint32_t key, GVariant *data,
 		if (devc->is_usb2 && devc->mode == MODE_LOGIC_ANALYZER)
 		{
 			if (devc->num_channels == 16) {
-				devc->samplerates = logic_samplerates_usb2_16ch;
-				devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_16ch);
+				devc->samplerates = ch32h417_logic_samplerates_usb2_16ch;
+				devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_16ch;
 			} else {
-				devc->samplerates = logic_samplerates_usb2_8ch;
-				devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_8ch);
+				devc->samplerates = ch32h417_logic_samplerates_usb2_8ch;
+				devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_8ch;
 			}
 			devc->cur_samplerate = devc->samplerates[0];
 		}
@@ -531,7 +514,7 @@ static int config_set(uint32_t key, GVariant *data,
 		if (mode_idx < 0)
 			return SR_ERR_ARG;
 
-		if (mode_idx == devc->mode)
+		if (mode_idx == (int)devc->mode)
 			break;
 
 		devc->mode = (enum ch32h417_mode)mode_idx;
@@ -542,23 +525,23 @@ static int config_set(uint32_t key, GVariant *data,
 			if (devc->is_usb2)
 			{
 				if (devc->num_channels == 16) {
-					devc->samplerates = logic_samplerates_usb2_16ch;
-					devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_16ch);
+					devc->samplerates = ch32h417_logic_samplerates_usb2_16ch;
+					devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_16ch;
 				} else {
-					devc->samplerates = logic_samplerates_usb2_8ch;
-					devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb2_8ch);
+					devc->samplerates = ch32h417_logic_samplerates_usb2_8ch;
+					devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb2_8ch;
 				}
 			}
 			else
 			{
-				devc->samplerates = logic_samplerates_usb3;
-				devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb3);
+				devc->samplerates = ch32h417_logic_samplerates_usb3;
+				devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb3;
 			}
 		}
 		else
 		{
-			devc->samplerates = adc_samplerates;
-			devc->num_samplerates = ARRAY_SIZE(adc_samplerates);
+			devc->samplerates = ch32h417_adc_samplerates;
+			devc->num_samplerates = (int)ch32h417_num_adc_samplerates;
 		}
 
 		devc->cur_samplerate = devc->samplerates[0];
@@ -617,16 +600,13 @@ static int config_set(uint32_t key, GVariant *data,
 	case SR_CONF_THRESHOLD_VALUE_1:
 	{
 		uint64_t value = g_variant_get_uint64(data);
-		if (value > 1024) {
-			sr_err("DAC value out of range: %" PRIu64 " (must be 0-1024)", value);
+		if (value > DAC_THRESHOLD_MAX) {
+			sr_err("DAC value out of safe range: %" PRIu64 " (must be 0-%d)",
+				   value, DAC_THRESHOLD_MAX);
 			return SR_ERR_ARG;
 		}
 		devc->threshold_value_1 = (uint16_t)value;
-		sr_info("Setting threshold_value_1 to %d", devc->threshold_value_1);
-		if (devc->threshold_value_1 > 1024) {
-			sr_warn("Setting threshold_value_1 more than 1024");
-			return SR_OK;
-		}
+		sr_info("Setting threshold_value_1 to %u", devc->threshold_value_1);
 		return ch32h417_set_threshold_value(sdi, devc->threshold_value_1);
 	}
 	break;

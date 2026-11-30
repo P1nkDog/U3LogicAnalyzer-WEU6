@@ -22,8 +22,8 @@
 #include "protocol.h"
 #include <math.h>
 
-/* 逻辑分析仪采样率 - USB 3.0 (最高200MHz) */
-static const uint64_t logic_samplerates_usb3[] = {
+/* 逻辑分析仪采样率 - USB 3.0 (最高200MHz, 与固件 Set_Logic_Para_Fun 索引 0x00..0x18 严格一致) */
+const uint64_t ch32h417_logic_samplerates_usb3[] = {
 	SR_MHZ(200),
 	SR_MHZ(187.5),
 	SR_MHZ(175),
@@ -36,8 +36,8 @@ static const uint64_t logic_samplerates_usb3[] = {
 	SR_MHZ(100),
 	SR_MHZ(93.75),
 	SR_MHZ(87.5),
-	SR_MHZ(81.5),
-	SR_MHZ(75.125),
+	SR_MHZ(81.25),   /* 0x0C: 25*13/4 = 81.25 MHz */
+	SR_MHZ(78.125),  /* 0x0D: 25*12.5/4 = 78.125 MHz */
 	SR_MHZ(75),
 	SR_MHZ(68.75),
 	SR_MHZ(50),
@@ -50,28 +50,29 @@ static const uint64_t logic_samplerates_usb3[] = {
 	SR_MHZ(8),
 	SR_MHZ(6.25),
 };
+const size_t ch32h417_num_logic_samplerates_usb3 = ARRAY_SIZE(ch32h417_logic_samplerates_usb3);
 
 /* 逻辑分析仪USB 2.0 16通道 (最高20MHz) */
-static const uint64_t logic_samplerates_usb2_16ch[] = {
+const uint64_t ch32h417_logic_samplerates_usb2_16ch[] = {
 	SR_MHZ(20),
 };
+const size_t ch32h417_num_logic_samplerates_usb2_16ch = ARRAY_SIZE(ch32h417_logic_samplerates_usb2_16ch);
 
 /* 逻辑分析仪USB 2.0 8通道 (最高40MHz) */
-static const uint64_t logic_samplerates_usb2_8ch[] = {
+const uint64_t ch32h417_logic_samplerates_usb2_8ch[] = {
 	SR_MHZ(40),
 };
+const size_t ch32h417_num_logic_samplerates_usb2_8ch = ARRAY_SIZE(ch32h417_logic_samplerates_usb2_8ch);
 
 /* ADC采样率 最高20MHz */
-static const uint64_t adc_samplerates[] = {
+const uint64_t ch32h417_adc_samplerates[] = {
 	SR_MHZ(20),
 	SR_MHZ(16),
 	SR_MHZ(13.33),
 	SR_MHZ(11.43),
 	SR_MHZ(10),
 };
-
-static uint8_t resp_buffer[PACKET_SIZE_IN];
-static int resp_len = 0;
+const size_t ch32h417_num_adc_samplerates = ARRAY_SIZE(ch32h417_adc_samplerates);
 
 SR_PRIV int ch32h417_send_command(struct sr_dev_inst *sdi,
 								  uint8_t cmd, uint8_t len, const uint8_t *data)
@@ -110,6 +111,8 @@ SR_PRIV int ch32h417_receive_response(struct sr_dev_inst *sdi,
 									  uint8_t expected_cmd, uint8_t *data, int *len)
 {
 	struct dev_context *devc;
+	uint8_t resp_buffer[PACKET_SIZE_IN] = {0};
+	int resp_len = 0;
 	unsigned long io_length;
 
 	devc = sdi->priv;
@@ -156,6 +159,13 @@ SR_PRIV int ch32h417_receive_response(struct sr_dev_inst *sdi,
 	}
 
 	uint8_t resp_data_len = resp_buffer[1];
+	if (resp_data_len > (uint8_t)(PACKET_SIZE_IN - 2) ||
+		(int)resp_data_len > resp_len - 2)
+	{
+		sr_err("Invalid response payload length: resp_data_len=%u, resp_len=%d",
+			   resp_data_len, resp_len);
+		return SR_ERR_DATA;
+	}
 	if (resp_data_len > 0 && resp_buffer[2] != 0x00)
 	{
 		sr_err("Command failed with status 0x%02x", resp_buffer[2]);
@@ -264,27 +274,34 @@ SR_PRIV int ch32h417_get_logic_params(const struct sr_dev_inst *sdi,
 }
 
 /*
- * 获取逻辑分析仪电压电平
+ * 获取逻辑分析仪电压电平 (固件 0xB5 返回 2 字节大端 DAC 码值)
  */
 SR_PRIV int ch32h417_get_logic_level(const struct sr_dev_inst *sdi,
-									 uint8_t *level)
+									 uint16_t *level)
 {
-	uint8_t data;
-	int len;
+	uint8_t data[2] = {0};
+	int len = 0;
 	int ret;
 
 	ret = ch32h417_send_command((struct sr_dev_inst *)sdi, CMD_GET_LOGIC_LEVEL, 0, NULL);
 	if (ret != SR_OK)
 		return ret;
 
-	ret = ch32h417_receive_response((struct sr_dev_inst *)sdi, RESP_GET_LOGIC_LEVEL, &data, &len);
+	ret = ch32h417_receive_response((struct sr_dev_inst *)sdi, RESP_GET_LOGIC_LEVEL, data, &len);
 	if (ret != SR_OK)
 		return ret;
 
-	if (level)
-		*level = data;
+	if (len < 3)
+	{
+		sr_err("Logic level response too short: len=%d (expect >= 3)", len);
+		return SR_ERR_DATA;
+	}
 
-	sr_dbg("Got logic level: %d", data);
+	uint16_t raw_level = ((uint16_t)data[0] << 8) | data[1];
+	if (level)
+		*level = raw_level;
+
+	sr_dbg("Got logic level: 0x%04x (%u)", raw_level, raw_level);
 
 	return SR_OK;
 }
@@ -305,13 +322,13 @@ SR_PRIV int ch32h417_set_adc_params(const struct sr_dev_inst *sdi)
 	params[0] = devc->adc_width;
 
 	/* 计算分频系数 */
-	int div = 0;
-	while (div < ARRAY_SIZE(adc_samplerates) &&
-		   adc_samplerates[div] != devc->cur_samplerate)
+	size_t div = 0;
+	while (div < ch32h417_num_adc_samplerates &&
+		   ch32h417_adc_samplerates[div] != devc->cur_samplerate)
 	{
 		div++;
 	}
-	if (div >= ARRAY_SIZE(adc_samplerates))
+	if (div >= ch32h417_num_adc_samplerates)
 	{
 		sr_err("Invalid ADC samplerate: %" PRIu64, devc->cur_samplerate);
 		return SR_ERR_ARG;
@@ -448,7 +465,7 @@ SR_PRIV int ch32h417_enter_iap(const struct sr_dev_inst *sdi)
 	return ch32h417_send_command((struct sr_dev_inst *)sdi, CMD_ENTER_IAP, 0, NULL);
 }
 
-/* 发送停止命令并发送SR_DF_END */
+/* 发送停止命令并排空 EP1 IN 残留的硬件溢出包 (0xBD) */
 static void send_stop_command(const struct sr_dev_inst *sdi)
 {
 	int ret = -1;
@@ -478,6 +495,20 @@ static void send_stop_command(const struct sr_dev_inst *sdi)
 	{
 		sr_warn("Failed to clear upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
 	}
+
+	/* ADC 模式下固件 HSADC_Function_Stop() 内部存在 Delay_Ms(10) 阻塞窗口，
+	 * 避让 15 ms 后再发排空查询，防止在 Batch 2 刷机前触发 EP1 RX 覆盖。 */
+	if (devc->mode == MODE_ADC)
+		g_usleep(15000);
+
+	/* 固件停止命令无应答，主动发一条带应答的轻量查询(CMD_GET_VERSION)，
+	 * 利用 ch32h417_receive_response 循环把采集期间滞留在 EP1 IN 的
+	 * 0xBD 硬件溢出包冲出并记录到 devc->overflow_occurred，防止本次漏检
+	 * 或串扰至下一次采集。 */
+	if (ch32h417_get_fw_version(sdi) != SR_OK)
+	{
+		sr_dbg("Post-stop EP1 flush (get_fw_version) failed or timed out.");
+	}
 }
 
 /*
@@ -489,21 +520,22 @@ SR_PRIV struct dev_context *ch32h417_dev_new(void)
 
 	devc = g_malloc0(sizeof(struct dev_context));
 	devc->mode = MODE_LOGIC_ANALYZER;
-	devc->cur_samplerate = logic_samplerates_usb3[0];
+	devc->cur_samplerate = ch32h417_logic_samplerates_usb3[0];
 	devc->limit_samples = 0;
 	devc->limit_frames = 1;
+	devc->timeout_ms = 0;
 	devc->capture_ratio = 0;
 	devc->sample_width = SAMPLE_WIDTH_16BIT;
 	devc->num_channels = 16; /* 默认16通道 */
 	devc->voltage_level = VOLTAGE_3_3V;
 	devc->adc_width = ADC_WIDTH_10BIT;
 	devc->adc_channel = ADC_CHANNEL_1;
-	devc->adc_ratio = 0.6526f;
+	devc->adc_ratio = 1.0f;  /* WEU6 硬件模拟前端无分压网络，默认增益比为 1.0 */
 	devc->adc_bias = 0.0f;
 	devc->fw_version = 0;
 	devc->is_usb2 = FALSE;
-	devc->samplerates = logic_samplerates_usb3;
-	devc->num_samplerates = ARRAY_SIZE(logic_samplerates_usb3);
+	devc->samplerates = ch32h417_logic_samplerates_usb3;
+	devc->num_samplerates = (int)ch32h417_num_logic_samplerates_usb3;
 
 	/* CH375相关初始化 */
 	devc->device_index = -1;
@@ -514,6 +546,50 @@ SR_PRIV struct dev_context *ch32h417_dev_new(void)
 	g_cond_init(&devc->cond);
 
 	return devc;
+}
+
+/*
+ * 清理设备私有上下文资源 (供 std_dev_clear_with_callback 调用，不释放 priv 本身)
+ */
+SR_PRIV void ch32h417_dev_clear_priv(void *priv)
+{
+	struct dev_context *devc = priv;
+
+	if (!devc)
+		return;
+
+	if (devc->device_handle && devc->device_handle != CH375_INVALID_HANDLE)
+	{
+		ch375_close_device(devc->device_index);
+		devc->device_handle = NULL;
+	}
+
+	if (devc->enabled_analog_channels)
+	{
+		g_slist_free(devc->enabled_analog_channels);
+		devc->enabled_analog_channels = NULL;
+	}
+
+	if (devc->stl)
+	{
+		soft_trigger_logic_free(devc->stl);
+		devc->stl = NULL;
+	}
+
+	if (devc->atrig)
+	{
+		ch32h417_analog_trigger_free(devc->atrig);
+		devc->atrig = NULL;
+	}
+
+	g_free(devc->logic_buffer);
+	devc->logic_buffer = NULL;
+
+	g_free(devc->adc_float_buffer);
+	devc->adc_float_buffer = NULL;
+
+	g_mutex_clear(&devc->mutex);
+	g_cond_clear(&devc->cond);
 }
 
 /*
@@ -622,11 +698,7 @@ static int acquisition_check_cb(int fd, int revents, void *cb_data)
 	(void)fd;
 	(void)revents;
 
-	g_mutex_lock(&devc->mutex);
-	gboolean should_stop = devc->acq_aborted;
-	g_mutex_unlock(&devc->mutex);
-
-	if (should_stop)
+	if (g_atomic_int_get(&devc->acq_aborted))
 	{
 		sr_dbg("acquisition_check_cb: thread requested stop");
 		sr_dev_acquisition_stop(sdi);
@@ -634,13 +706,6 @@ static int acquisition_check_cb(int fd, int revents, void *cb_data)
 	}
 
 	return G_SOURCE_CONTINUE;
-}
-
-static gpointer stop_command_thread_func(gpointer data)
-{
-	struct sr_dev_inst *sdi = data;
-	send_stop_command(sdi);
-	return NULL;
 }
 
 /* 发送逻辑分析仪数据 */
@@ -699,7 +764,7 @@ static void adc_send_data_proc(struct sr_dev_inst *sdi,
 	if (!devc->adc_float_buffer)
 	{
 		sr_err("ADC conversion buffer is not allocated");
-		devc->acq_aborted = TRUE;
+		g_atomic_int_set(&devc->acq_aborted, TRUE);
 		return;
 	}
 	float_data = devc->adc_float_buffer;
@@ -1003,8 +1068,8 @@ SR_PRIV int ch32h417_analog_trigger_check(struct sr_dev_inst *sdi,
 		{
 			/* 之前命中过更高stage，本次失败，回退到stage0从下一样本重试 */
 			i -= at->cur_stage * unitsize;
-			if (i < -1)
-				i = -1;
+			if (i < -unitsize)
+				i = -unitsize;
 			at->cur_stage = 0;
 		}
 	}
@@ -1045,17 +1110,27 @@ static gpointer data_read_thread(gpointer arg)
 	if (!buffer)
 	{
 		sr_err("Failed to allocate read buffer");
-		g_mutex_lock(&devc->mutex);
-		devc->acq_aborted = TRUE;
-		g_mutex_unlock(&devc->mutex);
+		g_atomic_int_set(&devc->acq_aborted, TRUE);
 		return NULL;
 	}
 
 	sr_dbg("Data read thread started, pipe=%lu, buffer_size=%zu",
 		   pipe_num, devc->buffer_size);
 
-	while (!devc->acq_aborted)
+	while (!g_atomic_int_get(&devc->acq_aborted))
 	{
+		/* 触发等待超时检查 (B11: timeout_ms > 0 且尚未触发) */
+		if (devc->timeout_ms > 0 && !devc->trigger_fired)
+		{
+			gint64 elapsed_us = g_get_monotonic_time() - devc->stats_start_time_us;
+			if (elapsed_us >= (gint64)devc->timeout_ms * 1000)
+			{
+				sr_info("Trigger wait timed out after %" PRIu64 " ms", devc->timeout_ms);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
+				break;
+			}
+		}
+
 		/* 查询缓冲数据 */
 		if (!ch375_query_buf_upload_ex(devc->device_index, pipe_num,
 									   &transfer_count, &total_data_len))
@@ -1091,16 +1166,11 @@ static gpointer data_read_thread(gpointer arg)
 			no_data_count++;
 			if (no_data_count >= no_data_timeout_ms)
 			{
-				send_stop_command(sdi);
-				/* 超时无数据，设备可能已停止采集 */
+				/* 超时无数据，设备可能已停止采集；仅置退出标志，由 finish_acquisition 统一停机 */
 				sr_info("No data for %d ms, device may have stopped", no_data_timeout_ms);
-				g_free(buffer);
-				/* 设置标志表示线程正在退出，定时器回调会处理停止 */
-				g_mutex_lock(&devc->mutex);
-				devc->acq_aborted = TRUE;
-				g_mutex_unlock(&devc->mutex);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
 				sr_dbg("data_read_thread EXIT (timeout)");
-				return NULL;
+				break;
 			}
 			g_usleep(1000);
 			continue;
@@ -1180,18 +1250,20 @@ static gpointer data_read_thread(gpointer arg)
 
 			if (trigger_offset > -1)
 			{
-				/* 发送预触发数据(本块前缀部分) */
-				devc->send_data_proc(sdi, buffer,
-									 trigger_offset * unitsize, unitsize);
+				/* 预触发数据(含本块前缀)已由 ch32h417_analog_trigger_check 内部发出 */
 				std_session_send_df_trigger(sdi);
 				devc->trigger_fired = TRUE;
 				devc->sent_samples = pre_trigger_samples;
 
 				/* 发送触发后数据 */
 				num_samples = (length / unitsize) - trigger_offset;
-				if (devc->limit_samples &&
-					devc->sent_samples + num_samples > devc->limit_samples)
-					num_samples = devc->limit_samples - devc->sent_samples;
+				if (devc->limit_samples)
+				{
+					if (devc->sent_samples >= devc->limit_samples)
+						num_samples = 0;
+					else if (devc->sent_samples + num_samples > devc->limit_samples)
+						num_samples = devc->limit_samples - devc->sent_samples;
+				}
 
 				if (num_samples > 0)
 				{
@@ -1200,6 +1272,11 @@ static gpointer data_read_thread(gpointer arg)
 										 num_samples * unitsize, unitsize);
 					devc->sent_samples += num_samples;
 				}
+			}
+			else if (trigger_offset < -1)
+			{
+				sr_err("Analog trigger check failed: %d", trigger_offset);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
 			}
 		}
 		else if (devc->stl)
@@ -1212,18 +1289,20 @@ static gpointer data_read_thread(gpointer arg)
 
 			if (trigger_offset > -1)
 			{
-				/* 发送预触发数据 */
-				devc->send_data_proc(sdi, buffer,
-									 trigger_offset * unitsize, unitsize);
+				/* 预触发数据(含本块前缀)已由 soft_trigger_logic_check 内部发出 */
 				std_session_send_df_trigger(sdi);
 				devc->trigger_fired = TRUE;
 				devc->sent_samples = pre_trigger_samples;
 
 				/* 发送触发后数据 */
 				num_samples = (length / unitsize) - trigger_offset;
-				if (devc->limit_samples &&
-					devc->sent_samples + num_samples > devc->limit_samples)
-					num_samples = devc->limit_samples - devc->sent_samples;
+				if (devc->limit_samples)
+				{
+					if (devc->sent_samples >= devc->limit_samples)
+						num_samples = 0;
+					else if (devc->sent_samples + num_samples > devc->limit_samples)
+						num_samples = devc->limit_samples - devc->sent_samples;
+				}
 
 				if (num_samples > 0)
 				{
@@ -1232,6 +1311,11 @@ static gpointer data_read_thread(gpointer arg)
 										 num_samples * unitsize, unitsize);
 					devc->sent_samples += num_samples;
 				}
+			}
+			else if (trigger_offset < -1)
+			{
+				sr_err("Logic trigger check failed: %d", trigger_offset);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
 			}
 		}
 		g_mutex_unlock(&devc->mutex);
@@ -1248,7 +1332,11 @@ static gpointer data_read_thread(gpointer arg)
 		{
 			devc->num_frames++;
 			devc->sent_samples = 0;
-			devc->trigger_fired = FALSE;
+
+			/* 仅在配置了触发器时才重置 trigger_fired；无触发器时保持 TRUE，
+			 * 避免多帧/连续采集从第 2 帧起静默丢弃全部数据 (NEW-02)。 */
+			if (devc->stl || devc->atrig)
+				devc->trigger_fired = FALSE;
 
 			if (devc->stl)
 				devc->stl->cur_stage = 0;
@@ -1263,15 +1351,10 @@ static gpointer data_read_thread(gpointer arg)
 
 			if (devc->limit_frames && devc->num_frames >= devc->limit_frames)
 			{
-				// g_thread_try_new("stop_cmd", stop_command_thread_func, (gpointer)sdi, NULL);
-				send_stop_command(sdi);
-
-				g_mutex_lock(&devc->mutex);
-				devc->acq_aborted = TRUE;
-				g_mutex_unlock(&devc->mutex);
-				g_free(buffer);
+				/* 仅置退出标志，由 finish_acquisition 在线程 join 后统一停机 (B05) */
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
 				sr_dbg("data_read_thread EXIT (frame limit)");
-				return NULL;
+				break;
 			}
 		}
 	}
@@ -1286,27 +1369,28 @@ static gpointer data_read_thread(gpointer arg)
 static void finish_acquisition(struct sr_dev_inst *sdi)
 {
 	struct dev_context *devc;
+	unsigned long pipe_num;
 
 	devc = sdi->priv;
+	pipe_num = (devc->mode == MODE_LOGIC_ANALYZER) ? PIPE_LOGIC_DATA : PIPE_ADC_DATA;
 
-	/* 发送停止命令和结束包。停止命令的响应读取会顺带检测端点1中
-	 * 的溢出命令(0xBD)，见 ch32h417_receive_response。 */
-	send_stop_command(sdi);
-
-	/* 移除定时器回调 */
+	/* 1. 移除定时器回调 */
 	sr_session_source_remove(sdi->session, -1);
 
-	/* 停止读取线程 */
-	g_mutex_lock(&devc->mutex);
-	devc->acq_aborted = TRUE;
-	g_mutex_unlock(&devc->mutex);
+	/* 2. 原子置位停止标志并唤醒可能阻塞的端点读操作 */
+	g_atomic_int_set(&devc->acq_aborted, TRUE);
+	if (devc->device_index >= 0)
+		ch375_abort_endpoint_read(devc->device_index, pipe_num);
 
-	/* 等待线程结束 */
+	/* 3. 等待工作线程彻底退出，确保不再并发访问 CH375 句柄 */
 	if (devc->read_thread)
 	{
 		g_thread_join(devc->read_thread);
 		devc->read_thread = NULL;
 	}
+
+	/* 4. 在单线程安全状态下发送停止命令、清缓冲并排空 EP1 IN 溢出包 (0xBD) */
+	send_stop_command(sdi);
 
 	{
 		gint64 elapsed_us = g_get_monotonic_time() -
@@ -1420,7 +1504,7 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 
 	devc = sdi->priv;
 	devc->sent_samples = 0;
-	devc->acq_aborted = FALSE;
+	g_atomic_int_set(&devc->acq_aborted, FALSE);
 	devc->num_frames = 0;
 	devc->overflow_occurred = FALSE;
 	devc->overflow_status = 0;
@@ -1431,11 +1515,13 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 
 	if (devc->mode == MODE_ADC)
 	{
+		pipe_num = PIPE_ADC_DATA;
 		devc->buffer_size = ch32h417_adc_buffer_size(devc);
 		upload_size = devc->buffer_size;
 	}
 	else
 	{
+		pipe_num = PIPE_LOGIC_DATA;
 		devc->buffer_size = ch32h417_logic_buffer_size(devc);
 		upload_size = devc->buffer_size;
 	}
@@ -1443,29 +1529,19 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			(devc->mode == MODE_ADC) ? "ADC" : "logic",
 			upload_size, devc->buffer_size);
 
-	/* 启动缓冲上传 */
-	if (!ch375_set_buf_upload_ex(devc->device_index, 0, PIPE_LOGIC_DATA, upload_size))
+	/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
+	if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))
 	{
-		sr_warn("Failed to set upload buffer pipe %d for device at index %d", PIPE_LOGIC_DATA, devc->device_index);
+		sr_warn("Failed to reset upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
 	}
-	if (!ch375_set_buf_upload_ex(devc->device_index, 0, PIPE_ADC_DATA, upload_size))
+	if (!ch375_set_buf_upload_ex(devc->device_index, 1, pipe_num, upload_size))
 	{
-		sr_warn("Failed to set upload buffer pipe %d for device at index %d", PIPE_ADC_DATA, devc->device_index);
-	}
-
-	if (!ch375_set_buf_upload_ex(devc->device_index, 1, PIPE_LOGIC_DATA, upload_size))
-	{
-		sr_warn("Failed to set upload buffer pipe %d for device at index %d", PIPE_LOGIC_DATA, devc->device_index);
-	}
-	if (!ch375_set_buf_upload_ex(devc->device_index, 1, PIPE_ADC_DATA, upload_size))
-	{
-		sr_warn("Failed to set upload buffer pipe %d for device at index %d", PIPE_ADC_DATA, devc->device_index);
+		sr_warn("Failed to enable upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
 	}
 
 	/* 配置通道 */
 	if (devc->mode == MODE_LOGIC_ANALYZER)
 	{
-		pipe_num = PIPE_LOGIC_DATA;
 		/* 先发送停止命令，确保设备处于空闲状态 */
 		ret = ch32h417_stop_logic(sdi);
 		if (ret != SR_OK)
@@ -1481,30 +1557,6 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			return ret;
 		}
 
-		/* 测试验证命令 */
-		{
-			uint8_t width, div, level;
-			int test_failed = 0;
-
-			/* 测试 A4: 获取逻辑分析仪参数 */
-			ret = ch32h417_get_logic_params(sdi, &width, &div);
-			if (ret == SR_OK)
-			{
-				sr_info("Verify A4: width=0x%02x, div=%d (expect width=0x%02x)",
-						width, div, devc->sample_width);
-				if (width != devc->sample_width)
-				{
-					sr_warn("A4 verification: width mismatch!");
-					test_failed = 1;
-				}
-			}
-			else
-			{
-				sr_err("A4 command failed!");
-				test_failed = 1;
-			}
-		}
-
 		/* 开始逻辑分析仪采集 */
 		ret = ch32h417_start_logic(sdi);
 		if (ret != SR_OK)
@@ -1515,28 +1567,36 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 	}
 	else
 	{
-		pipe_num = PIPE_ADC_DATA;
-
-		sr_dbg("ADC mode: initializing enabled_analog_channels");
-		sr_dbg("  sdi->channels = %p", sdi->channels);
+		sr_dbg("ADC mode: initializing enabled_analog_channels for adc_channel=%d",
+			   (int)devc->adc_channel);
 
 		if (devc->enabled_analog_channels)
 			g_slist_free(devc->enabled_analog_channels);
 		devc->enabled_analog_channels = NULL;
 
-		int analog_count = 0;
+		/* 固件 HSADC 每次仅采集单路(A0 或 A1)，必须且只能绑定与 devc->adc_channel
+		 * 匹配的唯一模拟通道，避免下游按多通道越界读取 adc_float_buffer (B02)。 */
+		int analog_idx = 0;
+		int target_idx = (devc->adc_channel == ADC_CHANNEL_2) ? 1 : 0;
 		for (GSList *l = sdi->channels; l; l = l->next)
 		{
 			struct sr_channel *ch = l->data;
-			sr_dbg("  channel %p: type=%d, enabled=%d", ch, ch->type, ch->enabled);
-			if (ch->type == SR_CHANNEL_ANALOG && ch->enabled)
+			if (ch->type == SR_CHANNEL_ANALOG)
 			{
-				devc->enabled_analog_channels = g_slist_append(
-					devc->enabled_analog_channels, ch);
-				analog_count++;
+				if (analog_idx == target_idx)
+				{
+					devc->enabled_analog_channels = g_slist_append(
+						devc->enabled_analog_channels, ch);
+					break;
+				}
+				analog_idx++;
 			}
 		}
-		sr_dbg("  enabled_analog_channels count = %d", analog_count);
+		if (!devc->enabled_analog_channels)
+		{
+			sr_err("No matching analog channel found for ADC channel %d", target_idx);
+			return SR_ERR_ARG;
+		}
 
 		ret = ch32h417_stop_adc(sdi);
 		if (ret != SR_OK)
@@ -1597,6 +1657,11 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			devc->stl = soft_trigger_logic_new(sdi, trigger, pre_trigger_samples);
 			if (!devc->stl)
 				return SR_ERR_MALLOC;
+			if (devc->num_channels == 8)
+			{
+				devc->stl->unitsize = 1;
+				devc->stl->pre_trigger_size = pre_trigger_samples;
+			}
 			devc->trigger_fired = FALSE;
 		}
 	}
@@ -1614,19 +1679,16 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 		devc->send_data_proc = adc_send_data_proc;
 	}
 
-	g_mutex_lock(&devc->mutex);
-	devc->acq_aborted = TRUE;
-	g_mutex_unlock(&devc->mutex);
+	g_atomic_int_set(&devc->acq_aborted, TRUE);
 
 	if (devc->read_thread)
 	{
+		ch375_abort_endpoint_read(devc->device_index, pipe_num);
 		g_thread_join(devc->read_thread);
 		devc->read_thread = NULL;
 	}
 
-	g_mutex_lock(&devc->mutex);
-	devc->acq_aborted = FALSE;
-	g_mutex_unlock(&devc->mutex);
+	g_atomic_int_set(&devc->acq_aborted, FALSE);
 
 	if (devc->mode == MODE_ADC)
 	{

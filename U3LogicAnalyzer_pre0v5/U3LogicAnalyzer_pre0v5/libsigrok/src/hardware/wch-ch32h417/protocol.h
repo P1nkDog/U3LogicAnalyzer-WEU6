@@ -116,6 +116,19 @@
 #define ADC_WIDTH_8BIT          0x08
 #define ADC_WIDTH_10BIT         0x0A
 
+/* DAC阈值安全上限 (WEU6: U8 TPS62A02DRLR, code=751 对应 VIOH ≈ 1.16V, 兼容 PulseView 16档查表 33..751) */
+#define DAC_THRESHOLD_MAX       751
+
+/* 采样率表 (统一定义于 protocol.c) */
+extern const uint64_t ch32h417_logic_samplerates_usb3[];
+extern const size_t ch32h417_num_logic_samplerates_usb3;
+extern const uint64_t ch32h417_logic_samplerates_usb2_16ch[];
+extern const size_t ch32h417_num_logic_samplerates_usb2_16ch;
+extern const uint64_t ch32h417_logic_samplerates_usb2_8ch[];
+extern const size_t ch32h417_num_logic_samplerates_usb2_8ch;
+extern const uint64_t ch32h417_adc_samplerates[];
+extern const size_t ch32h417_num_adc_samplerates;
+
 /* 设备能力标志 */
 #define DEV_CAPS_16BIT_LOGIC    (1 << 0)
 #define DEV_CAPS_ADC            (1 << 1)
@@ -186,13 +199,14 @@ struct dev_context {
 	/* 逻辑分析仪配置 */
 	uint64_t limit_samples;
 	uint64_t limit_frames;
+	uint64_t timeout_ms;       /* 触发等待/采集超时(ms), 0表示不限制 */
 	uint64_t capture_ratio;
 	uint64_t num_frames;
 	uint64_t sent_samples;
 	uint8_t sample_width;      /* 8bit or 16bit */
 	uint8_t num_channels;      /* 8 or 16 channels */
 	enum voltage_level voltage_level;
-	uint16_t threshold_value_1;  /* DAC阈值原始值 (0-1024) */
+	uint16_t threshold_value_1;  /* DAC阈值原始值 (0-751) */
 
 	/* ADC配置 */
 	uint8_t adc_width;         /* 8bit or 10bit */
@@ -203,7 +217,7 @@ struct dev_context {
 
 	/* 触发相关 */
 	gboolean trigger_fired;
-	gboolean acq_aborted;
+	gint acq_aborted;          /* 原子读写 (g_atomic_int_get/set) */
 	struct soft_trigger_logic *stl;
 	struct ch32h417_analog_trigger *atrig;  /* ADC软件电平触发上下文 */
 
@@ -252,7 +266,7 @@ SR_PRIV int ch32h417_set_threshold_value(const struct sr_dev_inst *sdi, uint16_t
 SR_PRIV int ch32h417_get_logic_params(const struct sr_dev_inst *sdi,
 	uint8_t *width, uint8_t *div);
 SR_PRIV int ch32h417_get_logic_level(const struct sr_dev_inst *sdi,
-	uint8_t *level);
+	uint16_t *level);
 
 SR_PRIV int ch32h417_set_adc_params(const struct sr_dev_inst *sdi);
 SR_PRIV int ch32h417_set_adc_channel(const struct sr_dev_inst *sdi);
@@ -267,6 +281,7 @@ SR_PRIV int ch32h417_start_adc(const struct sr_dev_inst *sdi);
 SR_PRIV int ch32h417_stop_adc(const struct sr_dev_inst *sdi);
 
 SR_PRIV struct dev_context *ch32h417_dev_new(void);
+SR_PRIV void ch32h417_dev_clear_priv(void *priv);
 SR_PRIV gboolean ch32h417_detect_usb_speed(const struct sr_dev_inst *sdi);
 SR_PRIV int ch32h417_get_fw_version(const struct sr_dev_inst *sdi);
 SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi);

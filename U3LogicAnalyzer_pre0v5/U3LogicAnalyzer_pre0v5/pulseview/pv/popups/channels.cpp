@@ -445,7 +445,7 @@ void Channels::init_threshold_selectors(QFormLayout* layout)
 		adc_ratio_spinbox_->setRange(0.0001, 1000.0);
 		adc_ratio_spinbox_->setDecimals(4);
 		adc_ratio_spinbox_->setSingleStep(0.01);
-		adc_ratio_spinbox_->setValue(0.6526);
+		adc_ratio_spinbox_->setValue(1.0000);
 		adc_ratio_spinbox_->setMinimumWidth(100);
 		adc_ratio_spinbox_->setAlignment(Qt::AlignCenter);
 		adc_ratio_spinbox_->setVisible(false);
@@ -986,7 +986,7 @@ void Channels::on_adc_ratio_changed(double ratio)
 		QDoubleSpinBox* sender = qobject_cast<QDoubleSpinBox*>(QObject::sender());
 		if (sender) {
 			QSignalBlocker blocker(sender);
-			sender->setValue(1.6666);
+			sender->setValue(1.0000);
 		}
 		QMessageBox::warning(this, tr("无效衰减比"),
 			tr("衰减比必须大于0，已自动恢复。"));

@@ -151,6 +151,7 @@ int ch375_init(void)
     LOAD_FUNC(CH375GetUsbID);
     LOAD_FUNC(CH375SetTimeout);
     LOAD_FUNC(CH375WriteRead);
+    LOAD_FUNC(CH375WriteEndP);
     LOAD_FUNC(CH375ReadEndP);
     LOAD_FUNC(CH375SetBufUploadEx);
     LOAD_FUNC(CH375QueryBufUploadEx);
@@ -166,7 +167,6 @@ int ch375_init(void)
     LOAD_FUNC_OPTIONAL(CH375ResetDevice);
     LOAD_FUNC_OPTIONAL(CH375SetExclusive);
     LOAD_FUNC_OPTIONAL(CH375SetTimeoutEx);
-    LOAD_FUNC_OPTIONAL(CH375WriteEndP);
     LOAD_FUNC_OPTIONAL(CH375AbortEndPWrite);
     LOAD_FUNC_OPTIONAL(CH375ResetInEndP);
     LOAD_FUNC_OPTIONAL(CH375ResetOutEndP);
@@ -180,7 +180,6 @@ int ch375_init(void)
     LOAD_FUNC_OPTIONAL(CH375QueryBufDownload);
     LOAD_FUNC_OPTIONAL(CH375SetBufDownloadEx);
     LOAD_FUNC_OPTIONAL(CH375DriverCommand);
-    LOAD_FUNC_OPTIONAL(CH375WriteData);
     LOAD_FUNC_OPTIONAL(CH375SetDeviceNotify);
 
     sr_info("CH375DLL loaded successfully");
