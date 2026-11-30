@@ -12,9 +12,30 @@
 # Keep closed-source WCH UHSIF library object required for linking
 !**/Common/ch32h417_uhsif_it.o
 
-# Local PC host software & precompiled binaries (not tracked in firmware repo)
+# Precompiled Windows host binary only; the host source below is tracked.
 U3LogicAnalyzer-pre0v5-windows/
-U3LogicAnalyzer_pre0v5/
+
+# CMake / qmake generated files inside the host software source tree
+U3LogicAnalyzer_pre0v5/**/build_cmake/
+U3LogicAnalyzer_pre0v5/**/install/
+U3LogicAnalyzer_pre0v5/**/dist/
+U3LogicAnalyzer_pre0v5/**/CMakeFiles/
+U3LogicAnalyzer_pre0v5/**/CMakeCache.txt
+U3LogicAnalyzer_pre0v5/**/cmake_install.cmake
+U3LogicAnalyzer_pre0v5/**/CPackConfig.cmake
+U3LogicAnalyzer_pre0v5/**/CPackSourceConfig.cmake
+U3LogicAnalyzer_pre0v5/**/CTestTestfile.cmake
+U3LogicAnalyzer_pre0v5/**/install_manifest.txt
+U3LogicAnalyzer_pre0v5/**/Makefile
+U3LogicAnalyzer_pre0v5/**/config.h
+U3LogicAnalyzer_pre0v5/**/qrc_*.cpp
+U3LogicAnalyzer_pre0v5/**/*.qrc.depends
+U3LogicAnalyzer_pre0v5/**/*.qm
+U3LogicAnalyzer_pre0v5/**/*.file
+U3LogicAnalyzer_pre0v5/**/*.bak
+
+# Local archive for manual backups / rollback copies
+_archive/
 
 # OS & Editor temporary files
 .DS_Store
