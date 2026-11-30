@@ -128,30 +128,30 @@ void USBHS_Device_Endp_Init(void)
     USBHSD->UEP1_RX_DMA = (uint32_t)(uint8_t*)USBSS_EP1_Rx_Buf;
 
     USBHSD->UEP0_TX_LEN = 0;
-    USBHSD->UEP0_TX_CTRL = USBHS_UEP_T_RES_NAK; /*¶Ëµã0·¢ËÍ³õÊ¼»¯*/
-    USBHSD->UEP0_RX_CTRL = USBHS_UEP_R_RES_ACK; /*¶Ëµã0½ÓÊÕ³õÊ¼»¯*/
+    USBHSD->UEP0_TX_CTRL = USBHS_UEP_T_RES_NAK; /*ç«¯ç‚¹0å‘é€åˆå§‹åŒ–*/
+    USBHSD->UEP0_RX_CTRL = USBHS_UEP_R_RES_ACK; /*ç«¯ç‚¹0æŽ¥æ”¶åˆå§‹åŒ–*/
 
-    USBHSD->UEP1_RX_CTRL = USBHS_UEP_R_RES_ACK; /*¶Ëµã1½ÓÊÕ³õÊ¼»¯*/
-    USBHSD->UEP2_RX_CTRL = USBHS_UEP_R_RES_ACK; /*¶Ëµã2½ÓÊÕ³õÊ¼»¯*/
-    USBHSD->UEP3_RX_CTRL = USBHS_UEP_R_RES_ACK; /*¶Ëµã3½ÓÊÕ³õÊ¼»¯*/
+    USBHSD->UEP1_RX_CTRL = USBHS_UEP_R_RES_ACK; /*ç«¯ç‚¹1æŽ¥æ”¶åˆå§‹åŒ–*/
+    USBHSD->UEP2_RX_CTRL = USBHS_UEP_R_RES_ACK; /*ç«¯ç‚¹2æŽ¥æ”¶åˆå§‹åŒ–*/
+    USBHSD->UEP3_RX_CTRL = USBHS_UEP_R_RES_ACK; /*ç«¯ç‚¹3æŽ¥æ”¶åˆå§‹åŒ–*/
 
     USBHSD->UEP1_TX_LEN = 0;
     USBHSD->UEP_TX_TOG_AUTO = USBHS_UEP1_T_EN;
-    USBHSD->UEP_TX_BURST_MODE = USBHS_UEP1_T_EN; /*Ð­Òé¿ØÖÆÊý¾Ý¶Ëµã*/
+    USBHSD->UEP_TX_BURST_MODE = USBHS_UEP1_T_EN; /*åè®®æŽ§åˆ¶æ•°æ®ç«¯ç‚¹*/
     USBHSD->UEP_TX_BURST = USBHS_UEP1_T_EN;
-    USBHSD->UEP1_TX_CTRL = USBHS_UEP_T_RES_NAK; /*¶Ëµã1·¢ËÍÉèÖÃNAK*/
+    USBHSD->UEP1_TX_CTRL = USBHS_UEP_T_RES_NAK; /*ç«¯ç‚¹1å‘é€è®¾ç½®NAK*/
 
     USBHSD->UEP2_TX_LEN = 0;
     USBHSD->UEP_TX_TOG_AUTO |= USBHS_UEP2_T_EN;
-    USBHSD->UEP_TX_BURST_MODE |= USBHS_UEP2_T_EN; /*Âß¼­·ÖÎö·¢ËÍÊý¾Ý¶Ëµã*/
+    USBHSD->UEP_TX_BURST_MODE |= USBHS_UEP2_T_EN; /*é€»è¾‘åˆ†æžå‘é€æ•°æ®ç«¯ç‚¹*/
     USBHSD->UEP_TX_BURST |= USBHS_UEP2_T_EN;
-    USBHSD->UEP2_TX_CTRL = USBHS_UEP_T_RES_NAK; /*¶Ëµã2·¢ËÍÉèÖÃNAK*/
+    USBHSD->UEP2_TX_CTRL = USBHS_UEP_T_RES_NAK; /*ç«¯ç‚¹2å‘é€è®¾ç½®NAK*/
 
     USBHSD->UEP3_TX_LEN = 0;
     USBHSD->UEP_TX_TOG_AUTO |= USBHS_UEP3_T_EN;
-    USBHSD->UEP_TX_BURST_MODE |= USBHS_UEP3_T_EN; /*ADCÊý¾Ý·¢ËÍ¶Ëµã*/
+    USBHSD->UEP_TX_BURST_MODE |= USBHS_UEP3_T_EN; /*ADCæ•°æ®å‘é€ç«¯ç‚¹*/
     USBHSD->UEP_TX_BURST |= USBHS_UEP3_T_EN;
-    USBHSD->UEP3_TX_CTRL = USBHS_UEP_T_RES_NAK; /*¶Ëµã3·¢ËÍÉèÖÃNAK*/
+    USBHSD->UEP3_TX_CTRL = USBHS_UEP_T_RES_NAK; /*ç«¯ç‚¹3å‘é€è®¾ç½®NAK*/
 }
 
 /*********************************************************************
@@ -208,6 +208,7 @@ void USBHS_Device_Init(FunctionalState sta)
         USBHS_Device_Endp_Init();
         USBHSD->BASE_MODE = USBHS_UD_SPEED_HIGH;
         USBHSD->CONTROL = USBHS_UD_DEV_EN | USBHS_UD_DMA_EN | USBHS_UD_LPM_EN | USBHS_UD_PHY_SUSPENDM;
+        NVIC_SetPriority(USBHS_IRQn, V5F_IRQ_PRIO(0, 0));
         NVIC_EnableIRQ(USBHS_IRQn);
     }
     else
@@ -405,10 +406,19 @@ void USBHS_IRQHandler(void)
                         /* Set usb configuration to use */
                         case USB_SET_CONFIGURATION:
                             USBHS_DevConfig = (uint8_t)(USBHS_SetupReqValue & 0xFF);
-                            USBHS_DevEnumStatus = 0x01;
-                            USB_Enum_Status = U2U3_SUCC;
-                            logic_adc_info.usb_status = USB_U2_CONNECT;
-                            USB_LINK_ON();
+                            if(USBHS_DevConfig == 0)
+                            {
+                                USBHS_DevEnumStatus = 0x00;
+                                logic_adc_info.usb_status = USB_NO_CONNECT;
+                                USB_LINK_OFF();
+                            }
+                            else
+                            {
+                                USBHS_DevEnumStatus = 0x01;
+                                USB_Enum_Status = U2U3_SUCC;
+                                logic_adc_info.usb_status = USB_U2_CONNECT;
+                                USB_LINK_ON();
+                            }
                             break;
 
                         /* Clear or disable one usb feature */
@@ -437,11 +447,25 @@ void USBHS_IRQHandler(void)
                                     case(DEF_UEP1 | DEF_UEP_OUT):
                                         /* Set End-point 1 OUT ACK */
                                         USBHSD->UEP1_RX_CTRL = USBHS_UEP_R_RES_ACK;
+                                        logic_adc_info.usb20_endp1_down = 0;
                                         break;
 
                                     case(DEF_UEP1 | DEF_UEP_IN):
                                         /* Set End-point 1 IN NAK */
                                         USBHSD->UEP1_TX_CTRL = USBHS_UEP_T_RES_NAK;
+                                        logic_adc_info.usb20_endp1_up = USB_SUCESEE_FLAG;
+                                        break;
+
+                                    case(DEF_UEP2 | DEF_UEP_IN):
+                                        /* Set End-point 2 IN NAK */
+                                        USBHSD->UEP2_TX_CTRL = USBHS_UEP_T_RES_NAK;
+                                        logic_adc_info.usb20_endp2_up = USB_SUCESEE_FLAG;
+                                        break;
+
+                                    case(DEF_UEP3 | DEF_UEP_IN):
+                                        /* Set End-point 3 IN NAK */
+                                        USBHSD->UEP3_TX_CTRL = USBHS_UEP_T_RES_NAK;
+                                        logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
                                         break;
 
                                     case(DEF_UEP3 | DEF_UEP_OUT):
@@ -533,6 +557,16 @@ void USBHS_IRQHandler(void)
                                         USBHSD->UEP1_TX_CTRL = (USBHSD->UEP1_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_STALL;
                                         break;
 
+                                    case(DEF_UEP2 | DEF_UEP_IN):
+                                        /* Set End-point 2 IN STALL */
+                                        USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_STALL;
+                                        break;
+
+                                    case(DEF_UEP3 | DEF_UEP_IN):
+                                        /* Set End-point 3 IN STALL */
+                                        USBHSD->UEP3_TX_CTRL = (USBHSD->UEP3_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_STALL;
+                                        break;
+
                                     case(DEF_UEP3 | DEF_UEP_OUT):
                                         /* Set End-point 3 OUT STALL */
                                         USBHSD->UEP3_RX_CTRL = (USBHSD->UEP3_RX_CTRL & ~USBHS_UEP_R_RES_MASK) | USBHS_UEP_R_RES_STALL;
@@ -586,6 +620,7 @@ void USBHS_IRQHandler(void)
                                     {
                                         USBHS_EP0_Buf[0] = 0x01;
                                     }
+                                    break;
 
                                 case(DEF_UEP1 | DEF_UEP_IN):
                                     if(((USBHSD->UEP1_TX_CTRL) & USBHS_UEP_T_RES_MASK) == USBHS_UEP_T_RES_STALL)
@@ -596,6 +631,13 @@ void USBHS_IRQHandler(void)
 
                                 case(DEF_UEP2 | DEF_UEP_IN):
                                     if(((USBHSD->UEP2_TX_CTRL) & USBHS_UEP_T_RES_MASK) == USBHS_UEP_T_RES_STALL)
+                                    {
+                                        USBHS_EP0_Buf[0] = 0x01;
+                                    }
+                                    break;
+
+                                case(DEF_UEP3 | DEF_UEP_IN):
+                                    if(((USBHSD->UEP3_TX_CTRL) & USBHS_UEP_T_RES_MASK) == USBHS_UEP_T_RES_STALL)
                                     {
                                         USBHS_EP0_Buf[0] = 0x01;
                                     }
@@ -711,15 +753,15 @@ void USBHS_IRQHandler(void)
                     }
                 }
                 break;
-            /* end-point 1 data out interrupt */
+            /* end-point 1 data out interrupt (NAK until LOGIC_ADC_CMD_Process completes, B06) */
             case DEF_UEP1:
                 USBHSD->UEP1_RX_CTRL &= ~USBHS_UEP_R_DONE;
                 if(USBHSD->UEP1_RX_CTRL & USBHS_UEP_R_TOG_MATCH)
                 {
-                    /* Write In Buffer */
+                    /* Hold EP1 OUT with NAK until main loop consumes USBSS_EP1_Rx_Buf */
                     logic_adc_info.usb20_endp1_down = 0x01;
                     USBHSD->UEP1_RX_CTRL ^= USBHS_UEP_R_TOG_DATA1;
-                    USBHSD->UEP1_RX_CTRL = ((USBHSD->UEP1_RX_CTRL) & ~USBHS_UEP_R_RES_MASK) | USBHS_UEP_R_RES_ACK;
+                    USBHSD->UEP1_RX_CTRL = ((USBHSD->UEP1_RX_CTRL) & ~USBHS_UEP_R_RES_MASK) | USBHS_UEP_R_RES_NAK;
                 }
                 else
                 {
@@ -812,6 +854,7 @@ void USBHS_IRQHandler(void)
 
             /* end-point 1 data in interrupt */
             case DEF_UEP1:
+                logic_adc_info.usb20_endp1_up = USB_SUCESEE_FLAG;
                 USBHSD->UEP1_TX_CTRL = (USBHSD->UEP1_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
                 USBHSD->UEP1_TX_CTRL &= ~USBHS_UEP_T_DONE;
                 break;
@@ -874,6 +917,12 @@ void USBHS_IRQHandler(void)
         USBHS_DevAddr = 0;
         USBHS_DevSleepStatus = 0;
         USBHS_DevEnumStatus = 0;
+
+        logic_adc_info.usb_status = USB_NO_CONNECT;
+        logic_adc_info.usb20_endp1_up = USB_SUCESEE_FLAG;
+        logic_adc_info.usb20_endp2_up = USB_SUCESEE_FLAG;
+        logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
+        USB_LINK_OFF();
 
         USBHSD->DEV_AD = 0;
         USBHS_Device_Endp_Init();

@@ -141,15 +141,16 @@ typedef struct  __attribute__((packed)) USBSS_Dev_Info
 extern __attribute__ ((aligned(4))) uint8_t USBSS_EP0_Buf[ DEF_USBSSD_UEP0_SIZE ];
 extern __attribute__ ((aligned(4))) uint8_t USBSS_EP1_Tx_Buf[ DEF_USB_EP1_SS_SIZE ];
 extern __attribute__ ((aligned(4))) uint8_t USBSS_EP1_Rx_Buf[ DEF_USB_EP1_SS_SIZE ];
-// extern __attribute__ ((aligned(32))) uint8_t USBSS_EP2_Tx_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*∂Àµ„1…œ¥´ª∫≥Â«¯¥Û–°*/
+// extern __attribute__ ((aligned(32))) uint8_t USBSS_EP2_Tx_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*Á´ØÁÇπ1‰∏ä‰º†ÁºìÂÜ≤Âå∫Â§ßÂ∞è*/
 
 
-extern __attribute__ ((aligned(32),section(".da1"))) uint8_t USBSS_EP2_Tx_Th0_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*∂Àµ„1…œ¥´ª∫≥Â«¯¥Û–°*/
-extern __attribute__ ((aligned(32),section(".da1"))) uint8_t USBSS_EP2_Tx_Th1_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*∂Àµ„1…œ¥´ª∫≥Â«¯¥Û–°*/
+extern __attribute__ ((aligned(32),section(".da1"))) uint8_t USBSS_EP2_Tx_Th0_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*Á´ØÁÇπ1‰∏ä‰º†ÁºìÂÜ≤Âå∫Â§ßÂ∞è*/
+extern __attribute__ ((aligned(32),section(".da1"))) uint8_t USBSS_EP2_Tx_Th1_Buf[ DEF_USB_EP2_SS_SIZE*DEF_ENDP2_IN_BURST_LEVEL*DEF_UHSIF_TXBUF_CNT  ];     /*Á´ØÁÇπ1‰∏ä‰º†ÁºìÂÜ≤Âå∫Â§ßÂ∞è*/
 
 
 extern USBSS_Dev_Info_t USBSS_Dev_Info;
 extern volatile uint8_t  USB_Enum_Status;
+extern volatile uint8_t  usb_fallback_to_u2;
 /* SetUp Request Values */
 extern const uint8_t *pUSBSS_Descr;
 
@@ -179,6 +180,7 @@ extern void USBSS_PLL_Init( FunctionalState sta );
 extern void USB_Timer_Start( FunctionalState sta );
 extern void USB_Timer_Init( void );
 extern uint8_t USBSS_Endp_Clear_Frature( uint8_t dir_endp );
+extern void USBSS_Fallback_Poll( void );
 #ifdef __cplusplus
 }
 #endif

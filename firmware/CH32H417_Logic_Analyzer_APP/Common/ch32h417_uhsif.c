@@ -31,6 +31,7 @@ void UHSIF_Init(void)
 
     /* Initialization of UHSIF-related registers */
     UHSIF_Cfg();
+    NVIC_SetPriority(UHSIF_IRQn, V5F_IRQ_PRIO(1, 0));
 
     /* UHSIF line and buff initialization */
     UHSIF_Line_Cfg(DEF_LINE0, DEF_LINE_DIR_IN, DEF_BUFF_COUNT_8, USBSS_EP2_Tx_Th0_Buf, 1);
@@ -69,6 +70,7 @@ void UHSIF_Set_Para(uint8_t logic_bit, uint8_t logic_div)
 
     /* Initialization of UHSIF-related registers */
     UHSIF_Cfg();
+    NVIC_SetPriority(UHSIF_IRQn, V5F_IRQ_PRIO(1, 0));
 
     /* UHSIF line and buff initialization */
     UHSIF_Line_Cfg(DEF_LINE0, DEF_LINE_DIR_IN, DEF_BUFF_COUNT_8, USBSS_EP2_Tx_Th0_Buf, 1);
@@ -110,14 +112,34 @@ void UHSIF_Line0_IN_Callback(uint32_t rcv_count)
 {
     if(rcv_count)
     {
-        logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_uhsif_Th0_count * 2] = rcv_count;
+        if(rcv_count > DEF_BUFF_SIZE)
+        {
+            rcv_count = DEF_BUFF_SIZE;
+            if(logic_adc_info.logic_overflow_count < 0xFFFFu)
+            {
+                logic_adc_info.logic_overflow_count++;
+            }
+            logic_adc_info.last_overflow_type = LOGIC_RAM_OVER;
+        }
+        logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_uhsif_Th0_count * 2] = (uint16_t)rcv_count;
         UHSIF_Trans_Cfg(DEF_LINE0, logic_adc_info.usb_uhsif_Th0_count, 0);
         logic_adc_info.usb_uhsif_Th0_count++;
         if(logic_adc_info.usb_uhsif_Th0_count >= DEF_UHSIF_RXBUF_CNT)
         {
             logic_adc_info.usb_uhsif_Th0_count = 0;
         }
-        logic_adc_info.usb_endp2uhsif_total++; /* Total transfer count increment */
+        if(logic_adc_info.usb_endp2uhsif_total < (DEF_UHSIF_TXBUF_CNT * 2))
+        {
+            logic_adc_info.usb_endp2uhsif_total++; /* Total transfer count increment */
+        }
+        else
+        {
+            if(logic_adc_info.logic_overflow_count < 0xFFFFu)
+            {
+                logic_adc_info.logic_overflow_count++;
+            }
+            logic_adc_info.last_overflow_type = LOGIC_RAM_OVER;
+        }
     }
 }
 
@@ -134,7 +156,16 @@ void UHSIF_Line1_IN_Callback(uint32_t rcv_count)
 {
     if(rcv_count)
     {
-        logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_uhsif_Th1_count * 2 + 1] = rcv_count;
+        if(rcv_count > DEF_BUFF_SIZE)
+        {
+            rcv_count = DEF_BUFF_SIZE;
+            if(logic_adc_info.logic_overflow_count < 0xFFFFu)
+            {
+                logic_adc_info.logic_overflow_count++;
+            }
+            logic_adc_info.last_overflow_type = LOGIC_RAM_OVER;
+        }
+        logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_uhsif_Th1_count * 2 + 1] = (uint16_t)rcv_count;
         /* Allow to continue receiving next packet */
         UHSIF_Trans_Cfg(DEF_LINE1, logic_adc_info.usb_uhsif_Th1_count, 0);
         logic_adc_info.usb_uhsif_Th1_count++;
@@ -142,7 +173,18 @@ void UHSIF_Line1_IN_Callback(uint32_t rcv_count)
         {
             logic_adc_info.usb_uhsif_Th1_count = 0;
         }
-        logic_adc_info.usb_endp2uhsif_total++; /* Total transfer count increment */
+        if(logic_adc_info.usb_endp2uhsif_total < (DEF_UHSIF_TXBUF_CNT * 2))
+        {
+            logic_adc_info.usb_endp2uhsif_total++; /* Total transfer count increment */
+        }
+        else
+        {
+            if(logic_adc_info.logic_overflow_count < 0xFFFFu)
+            {
+                logic_adc_info.logic_overflow_count++;
+            }
+            logic_adc_info.last_overflow_type = LOGIC_RAM_OVER;
+        }
     }
 }
 

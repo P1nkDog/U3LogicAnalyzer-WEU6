@@ -41,6 +41,11 @@ static volatile uint8_t adc_buf_wr = 0;                 /* ISR write cursor     
 static volatile uint8_t adc_buf_rd = 0;                 /* main-loop read cursor */
 static volatile uint8_t adc_buf_overflow = 0;           /* dropped frames (reader too slow) */
 
+/* 2-slot non-blocking EP1 IN TX queue (32B per slot, matching host PACKET_SIZE_IN) */
+static uint8_t ep1_tx_queue[2][32];
+static volatile uint8_t ep1_tx_wr = 0;
+static volatile uint8_t ep1_tx_rd = 0;
+
 void HSADC_IRQHandler(void) __attribute__((interrupt("WCH-Interrupt-fast")));
 
 /*********************************************************************
@@ -208,11 +213,13 @@ void Set_Logic_Para_Fun(uint8_t logic_bit, uint8_t logic_sys)
         {
             rcc_pll = RCC_PLLMUL16;                 // Default 400M
             uhsif_div = RCC_UHSIFDIV_DIV10;         // 10x divider, speed 40MB
+            logic_adc_info.logic_sys = 0x11;        // 40MHz index (NEW-08)
         }
         else if(logic_bit == 16)
         {
             rcc_pll = RCC_PLLMUL16;                 // Default 400M
             uhsif_div = RCC_UHSIFDIV_DIV20;         // 20x divider, speed 20MB
+            logic_adc_info.logic_sys = 0x13;        // 20MHz index (NEW-08)
         }
         logic_adc_info.uhsif_div = uhsif_div;
         UHSIF_Clock_Set(rcc_pll);                   // Configure system PLL clock
@@ -328,8 +335,8 @@ void HSADC_Function_Init(void)
     adc_buf_wr = 0;
     adc_buf_rd = 0;
     adc_buf_overflow = 0;
+    NVIC_SetPriority(HSADC_IRQn, V5F_IRQ_PRIO(1, 0));
     NVIC_EnableIRQ(HSADC_IRQn);
-    NVIC_SetPriority(HSADC_IRQn, 2);
     HSADC_ITConfig(HSADC_IT_DMAEnd, ENABLE);
     logic_adc_info.usb30_endp3_up = USB_SUCESEE_FLAG;
     logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
@@ -366,12 +373,22 @@ void HSADC_Function_Start(void)
  */
 void HSADC_Function_Stop(void)
 {
+    HSADC_Cmd(DISABLE);
+    NVIC_DisableIRQ(HSADC_IRQn);
+    /* Clear in-flight EP3 hardware DMA chain ONLY (do not set USBSS_EP_TX_CLR so USB3 SeqNum stays intact) */
+    if(logic_adc_info.usb_status == USB_U3_CONNECT)
+    {
+        USBSSD->EP3_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
+    }
+    else if(logic_adc_info.usb_status == USB_U2_CONNECT)
+    {
+        USBHSD->UEP3_TX_CTRL = (USBHSD->UEP3_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
+        USBHSD->UEP3_TX_LEN = 0;
+    }
     logic_adc_info.usb30_endp3_up = USB_SUCESEE_FLAG;
     logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
     logic_adc_info.adc_rec_total = 0;
     logic_adc_info.adc_flag = 0;
-    HSADC_Cmd(DISABLE);
-    NVIC_DisableIRQ(HSADC_IRQn);
     /* Drop any frame that was completed but not yet uploaded, so the next
        CMD_SET_ADC_START always begins from a clean, empty queue. */
     adc_buf_wr = 0;
@@ -398,15 +415,24 @@ void LOGIC_Para_Init(void)
     logic_adc_info.usb_status = USB_NO_CONNECT;
     logic_adc_info.usb30_endp1_down = USB_SUCESEE_FLAG;
     logic_adc_info.usb20_endp1_down = USB_SUCESEE_FLAG;
-    logic_adc_info.logic_bit = 0;
-    logic_adc_info.logic_sys = 0;
-    logic_adc_info.uhsif_div = 0;
-    logic_adc_info.logic_level = 0;
-    logic_adc_info.adc_bit = 0;
-    logic_adc_info.adc_div = 0;
-    logic_adc_info.adc_channel = 0;
+    logic_adc_info.usb30_endp1_up = USB_SUCESEE_FLAG;
+    logic_adc_info.usb20_endp1_up = USB_SUCESEE_FLAG;
+    ep1_tx_wr = 0;
+    ep1_tx_rd = 0;
+    /* Safe legal defaults so CMD_SET_START / CMD_SET_ADC_START never run with 0 width/div (B10/B13) */
+    logic_adc_info.logic_bit = 0x10;
+    logic_adc_info.logic_sys = 0x09;                                            /* 100 MHz */
+    logic_adc_info.uhsif_div = RCC_UHSIFDIV_DIV4;
+    logic_adc_info.logic_level = LOGIC_DAC_DEFAULT;                             /* 34 (~3.32V) */
+    logic_adc_info.adc_bit = ADC_GET_WIDTH10;
+    logic_adc_info.adc_div = 3;                                                 /* 20 MHz */
+    logic_adc_info.adc_channel = ADC_CHANNEL0;
     logic_adc_info.adc_flag = 0;
     logic_adc_info.usb_ram_over_flag = 0;
+    logic_adc_info.last_overflow_type = 0;
+    logic_adc_info.logic_overflow_count = 0;
+    logic_adc_info.adc_overflow_count = 0;
+    logic_adc_info.iap_jump_flag = 0;
     GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0 | GPIO_Pin_1;      //usb link && usb trans (WEU6: PB0=LED1, PB1=LED2)
     GPIO_InitStructure.GPIO_Speed = GPIO_Speed_Very_High;
     GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;              
@@ -415,6 +441,79 @@ void LOGIC_Para_Init(void)
     logic_adc_info.usb_trans_flag = 0;
     USB_RUN_ON( );
     USB_LINK_OFF( );
+}
+
+static void LOGIC_EP1_Tx_Reset(void)
+{
+    ep1_tx_wr = 0;
+    ep1_tx_rd = 0;
+    logic_adc_info.usb30_endp1_up = USB_SUCESEE_FLAG;
+    logic_adc_info.usb20_endp1_up = USB_SUCESEE_FLAG;
+    ep1_tx_wr = 0;
+    ep1_tx_rd = 0;
+}
+
+static void LOGIC_EP1_Tx_Poll(void)
+{
+    if((uint8_t)(ep1_tx_wr - ep1_tx_rd) == 0u)
+    {
+        return;
+    }
+
+    if(logic_adc_info.usb_status == USB_U3_CONNECT)
+    {
+        if(logic_adc_info.usb30_endp1_up != USB_SUCESEE_FLAG)
+        {
+            return;
+        }
+        memcpy(USBSS_EP1_Tx_Buf, ep1_tx_queue[ep1_tx_rd & 0x01u], 32);
+        ep1_tx_rd++;
+        logic_adc_info.usb30_endp1_up = USB_BUSY_FLAG;
+        USBSSD->EP1_TX.UEP_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;
+        USBSSD->EP1_TX.UEP_TX_CHAIN_LEN = 32;
+        USBSSD->EP1_TX.UEP_TX_CHAIN_EXP_NUMP = 1;
+    }
+    else if(logic_adc_info.usb_status == USB_U2_CONNECT)
+    {
+        if(logic_adc_info.usb20_endp1_up != USB_SUCESEE_FLAG)
+        {
+            return;
+        }
+        memcpy(USBSS_EP1_Tx_Buf, ep1_tx_queue[ep1_tx_rd & 0x01u], 32);
+        ep1_tx_rd++;
+        logic_adc_info.usb20_endp1_up = USB_BUSY_FLAG;
+        USBHSD->UEP1_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;
+        USBHSD->UEP1_TX_LEN = 32;
+        USBHSD->UEP1_TX_CTRL = (USBHSD->UEP1_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_ACK;
+    }
+}
+
+static uint8_t LOGIC_EP1_Tx_Enqueue(const SENDLOGIC_PARA *pkt)
+{
+    LOGIC_EP1_Tx_Poll();
+    if((uint8_t)(ep1_tx_wr - ep1_tx_rd) >= 2u)
+    {
+        return 0;
+    }
+    uint8_t slot = ep1_tx_wr & 0x01u;
+    memset(ep1_tx_queue[slot], 0x00, 32);
+    memcpy(ep1_tx_queue[slot], pkt, sizeof(SENDLOGIC_PARA));
+    ep1_tx_wr++;
+    LOGIC_EP1_Tx_Poll();
+    return 1;
+}
+
+static void LOGIC_EP1_Rx_Rearm(uint8_t is_u3, uint8_t is_u2)
+{
+    if(is_u3 && (logic_adc_info.usb_status == USB_U3_CONNECT))
+    {
+        USBSSD->EP1_RX.UEP_RX_DMA = (uint32_t)&USBSS_EP1_Rx_Buf;
+        USBSSD->EP1_RX.UEP_RX_CHAIN_MAX_NUMP = 1;
+    }
+    if(is_u2 && (logic_adc_info.usb_status == USB_U2_CONNECT))
+    {
+        USBHSD->UEP1_RX_CTRL = (USBHSD->UEP1_RX_CTRL & ~USBHS_UEP_R_RES_MASK) | USBHS_UEP_R_RES_ACK;
+    }
 }
 
 /*********************************************************************
@@ -426,42 +525,80 @@ void LOGIC_Para_Init(void)
  */
 void LOGIC_ADC_CMD_Process(void)
 {
-    uint8_t len;
-    if((logic_adc_info.usb20_endp1_down == 0x00) && (logic_adc_info.usb30_endp1_down == 0x00))
+    uint8_t len = 0;
+    uint8_t is_u3;
+    uint8_t is_u2;
+    LOGIC_PARA cmd_local;
+    SENDLOGIC_PARA resp_local;
+
+    /* Always drain queued EP1 IN packets (e.g., 0xBC/0xBF queued behind 0xBD) */
+    LOGIC_EP1_Tx_Poll();
+
+    is_u3 = logic_adc_info.usb30_endp1_down;
+    is_u2 = logic_adc_info.usb20_endp1_down;
+
+    if((is_u2 == 0x00) && (is_u3 == 0x00))
     {
         return;
     }
-    logic_adc_info.usb20_endp1_down = logic_adc_info.usb30_endp1_down = 0x00;    // Clear flag
-    switch(pLogic_Para->Logic_Cmd)
+    /* Copy received command into local buffer before clearing flag / executing (B06) */
+    memcpy(&cmd_local, (const void *)pLogic_Para, sizeof(LOGIC_PARA));
+    memset(&resp_local, 0x00, sizeof(SENDLOGIC_PARA));
+    logic_adc_info.usb20_endp1_down = 0x00;
+    logic_adc_info.usb30_endp1_down = 0x00;
+
+    switch(cmd_local.Logic_Cmd)
     {
         /* Logic commands */
     case CMD_SET_LOGIC_PARA: /* Set acquisition parameters */
-        logic_adc_info.logic_bit = pLogic_Para->Logic_Buf[0];
-        logic_adc_info.logic_sys = pLogic_Para->Logic_Buf[1];
+        logic_adc_info.logic_bit = cmd_local.Logic_Buf[0];
+        logic_adc_info.logic_sys = cmd_local.Logic_Buf[1];
         Set_Logic_Para_Fun(logic_adc_info.logic_bit, logic_adc_info.logic_sys);
-        pLogicSend_Para->Logic_Cmd = CMD_SET_LOGIC_PARA | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 1;
-        pLogicSend_Para->Logic_Status = 0x00;
+        resp_local.Logic_Cmd = CMD_SET_LOGIC_PARA | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 1;
+        resp_local.Logic_Status = 0x00;
         len = 3;
         break;
-    case CMD_SET_LOGIC_LEVEL: /* Set acquisition level */
-        logic_adc_info.logic_level = ((uint16_t)pLogic_Para->Logic_Buf[0] << 8) | pLogic_Para->Logic_Buf[1];
+    case CMD_SET_LOGIC_LEVEL: /* Set acquisition level (clamped to safe [33, 751] for WEU6 U8) */
+    {
+        uint16_t raw_lvl = ((uint16_t)cmd_local.Logic_Buf[0] << 8) | cmd_local.Logic_Buf[1];
+        if(raw_lvl < LOGIC_DAC_MIN)
+            raw_lvl = LOGIC_DAC_MIN;
+        else if(raw_lvl > LOGIC_DAC_MAX)
+            raw_lvl = LOGIC_DAC_MAX;
+        logic_adc_info.logic_level = raw_lvl;
         DAC_OUT(logic_adc_info.logic_level);                                    // Set DAC output voltage, configure DAC first
-        pLogicSend_Para->Logic_Cmd = CMD_SET_LOGIC_LEVEL | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 1;
-        pLogicSend_Para->Logic_Status = 0x00;
+        resp_local.Logic_Cmd = CMD_SET_LOGIC_LEVEL | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 1;
+        resp_local.Logic_Status = 0x00;
         len = 3;
         break;
+    }
     case CMD_SET_START: /* Start acquisition */
         UHSIF_Set_Para(logic_adc_info.logic_bit, logic_adc_info.uhsif_div);     // Configure parallel acquisition parameters
         logic_adc_info.usb_ram_over_flag = 0;
+        logic_adc_info.last_overflow_type = 0;
+        logic_adc_info.logic_overflow_count = 0;
+        logic_adc_info.adc_overflow_count = 0;
         logic_adc_info.usb_trans_flag = ENABLE;
         logic_adc_info.usb_trans_count = 0;
+        NVIC_EnableIRQ(UHSIF_IRQn);                                             // Explicitly re-enable UHSIF IRQ (P1-4)
         UHSIF_Start(ENABLE);                     // Start data acquisition
         len = 0;
         break;
-    case CMD_SET_STOP: /* Stop acquisition */
+    case CMD_SET_STOP: /* Stop acquisition (no response for PulseView compatibility; keep overflow stats for 0xAF) */
+        NVIC_DisableIRQ(UHSIF_IRQn);
         UHSIF_Start(DISABLE);                                                   // Stop data acquisition
+        if(logic_adc_info.usb_status == USB_U3_CONNECT)
+        {
+            /* Clear in-flight DMA chain ONLY; do not set USBSS_EP_TX_CLR so USB3 SeqNum stays intact (P0-2) */
+            USBSSD->EP2_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
+        }
+        else if(logic_adc_info.usb_status == USB_U2_CONNECT)
+        {
+            USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
+            USBHSD->UEP2_TX_LEN = 0;
+        }
         UHSIF_Para_Init();
         logic_adc_info.usb_trans_flag = DISABLE;
         logic_adc_info.usb_trans_count = 0;
@@ -470,46 +607,49 @@ void LOGIC_ADC_CMD_Process(void)
         len = 0;
         break;
     case CMD_GET_LOGIC_PARA: /* Get acquisition parameters */
-        pLogicSend_Para->Logic_Cmd = CMD_GET_LOGIC_PARA | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 3;
-        pLogicSend_Para->Logic_Status = 0x00;
-        pLogicSend_Para->Logic_Buf[0] = logic_adc_info.logic_bit;
-        pLogicSend_Para->Logic_Buf[1] = logic_adc_info.logic_sys;
+        resp_local.Logic_Cmd = CMD_GET_LOGIC_PARA | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 3;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = logic_adc_info.logic_bit;
+        resp_local.Logic_Buf[1] = logic_adc_info.logic_sys;
         len = 5;
         break;
     case CMD_GET_LOGIC_LEVEL: /* Get acquisition level */
-        pLogicSend_Para->Logic_Cmd = CMD_GET_LOGIC_LEVEL | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 3;
-        pLogicSend_Para->Logic_Status = 0x00;
-        pLogicSend_Para->Logic_Buf[0] = (uint8_t)(logic_adc_info.logic_level >> 8);
-        pLogicSend_Para->Logic_Buf[1] = (uint8_t)(logic_adc_info.logic_level);
+        resp_local.Logic_Cmd = CMD_GET_LOGIC_LEVEL | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 3;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = (uint8_t)(logic_adc_info.logic_level >> 8);
+        resp_local.Logic_Buf[1] = (uint8_t)(logic_adc_info.logic_level);
         len = 5;
         break;
 
         /* ADC commands */
     case CMD_SET_ADC_PARA: /* Set ADC acquisition parameters */
-        logic_adc_info.adc_bit = pLogic_Para->Logic_Buf[0];
-        logic_adc_info.adc_div = pLogic_Para->Logic_Buf[1];
-        pLogicSend_Para->Logic_Cmd = CMD_SET_ADC_PARA | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 1;
-        pLogicSend_Para->Logic_Status = 0x00;
+        logic_adc_info.adc_bit = cmd_local.Logic_Buf[0];
+        logic_adc_info.adc_div = cmd_local.Logic_Buf[1];
+        resp_local.Logic_Cmd = CMD_SET_ADC_PARA | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 1;
+        resp_local.Logic_Status = 0x00;
         len = 3;
         break;
     case CMD_SET_ADC_CHANNEL: /* Set ADC acquisition channel */
-        logic_adc_info.adc_channel = pLogic_Para->Logic_Buf[0];
-        pLogicSend_Para->Logic_Cmd = CMD_SET_ADC_CHANNEL | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 1;
-        pLogicSend_Para->Logic_Status = 0x00;
+        logic_adc_info.adc_channel = cmd_local.Logic_Buf[0];
+        resp_local.Logic_Cmd = CMD_SET_ADC_CHANNEL | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 1;
+        resp_local.Logic_Status = 0x00;
         len = 3;
         break;
     case CMD_SET_ADC_START: /* Start ADC acquisition */
         logic_adc_info.usb_ram_over_flag = 0;
+        logic_adc_info.last_overflow_type = 0;
+        logic_adc_info.logic_overflow_count = 0;
+        logic_adc_info.adc_overflow_count = 0;
         logic_adc_info.usb_trans_flag = ENABLE;
         logic_adc_info.usb_trans_count = 0;
         HSADC_Function_Start();
         len = 0;
         break;
-    case CMD_SET_ADC_STOP: /* Stop ADC acquisition */
+    case CMD_SET_ADC_STOP: /* Stop ADC acquisition (no response; keep overflow stats for 0xAF) */
         logic_adc_info.usb_ram_over_flag = 0;
         HSADC_Function_Stop();
         logic_adc_info.usb_trans_flag = DISABLE;
@@ -518,86 +658,88 @@ void LOGIC_ADC_CMD_Process(void)
         len = 0;
         break;
     case CMD_GET_ADC_PARA: /* Get ADC acquisition parameters */
-        pLogicSend_Para->Logic_Cmd = CMD_GET_ADC_PARA | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 3;
-        pLogicSend_Para->Logic_Status = 0x00;
-        pLogicSend_Para->Logic_Buf[0] = logic_adc_info.adc_bit;
-        pLogicSend_Para->Logic_Buf[1] = logic_adc_info.adc_div;
+        resp_local.Logic_Cmd = CMD_GET_ADC_PARA | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 3;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = logic_adc_info.adc_bit;
+        resp_local.Logic_Buf[1] = logic_adc_info.adc_div;
         len = 5;
         break;
     case CMD_GET_ADC_CHANNEL: /* Get ADC acquisition channel */
-        pLogicSend_Para->Logic_Cmd = CMD_GET_ADC_CHANNEL | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 2;
-        pLogicSend_Para->Logic_Status = 0x00;
-        pLogicSend_Para->Logic_Buf[0] = logic_adc_info.adc_channel;
+        resp_local.Logic_Cmd = CMD_GET_ADC_CHANNEL | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 2;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = logic_adc_info.adc_channel;
         len = 4;
         break;
     case CMD_GET_VERSION: /* Get version */
-        pLogicSend_Para->Logic_Cmd = CMD_GET_VERSION | CMD_RETURN_PARA;
-        pLogicSend_Para->Logic_Len = 3;
-        pLogicSend_Para->Logic_Status = 0x00;
-        pLogicSend_Para->Logic_Buf[0] = SOFTWARE_VERSION;                       /* Software version */
-        pLogicSend_Para->Logic_Buf[1] = HARDWARE_VERSION;                       /* Hardware version */
-        len = 4;
+        resp_local.Logic_Cmd = CMD_GET_VERSION | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 3;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = SOFTWARE_VERSION;                             /* Software version */
+        resp_local.Logic_Buf[1] = HARDWARE_VERSION;                             /* Hardware version */
+        len = 5;
         break;
+    case CMD_GET_CAPTURE_STATS: /* Synchronous capture overflow/link statistics query (0xAF -> 0xBF) */
+    {
+        uint8_t ov_type = logic_adc_info.last_overflow_type;
+        uint16_t ov_cnt = 0;
+        if(ov_type == LOGIC_RAM_OVER)
+            ov_cnt = logic_adc_info.logic_overflow_count;
+        else if(ov_type == ADC_RAM_OVER)
+            ov_cnt = logic_adc_info.adc_overflow_count;
+        resp_local.Logic_Cmd = CMD_GET_CAPTURE_STATS | CMD_RETURN_PARA;
+        resp_local.Logic_Len = 5;
+        resp_local.Logic_Status = 0x00;
+        resp_local.Logic_Buf[0] = ov_type;
+        resp_local.Logic_Buf[1] = (uint8_t)(ov_cnt >> 8);
+        resp_local.Logic_Buf[2] = (uint8_t)(ov_cnt & 0xFFu);
+        resp_local.Logic_Buf[3] = logic_adc_info.usb_status;
+        len = 7;
+        break;
+    }
     case CMD_SET_IAP: /* Set IAP download */
         FLASH_Unlock_Fast();
         FLASH_ErasePage(CalAddr & (~(Flash_Erase_Page_Size - 1)));
         FLASH_ProgramWord(CalAddr, 0x5aa55aa5);                                 // Write download flag
         FLASH->CTLR |= ((uint32_t)0x00008000);                                  // LOCK FLASH
         FLASH->CTLR |= ((uint32_t)0x00000080);                                  // LOCK CTLR
+        logic_adc_info.iap_jump_flag = 1;
         len = 0;
         break;
     default: /* Default: invalid command */
-        pLogicSend_Para->Logic_Cmd = 0xFA;
-        pLogicSend_Para->Logic_Len = 1;
-        pLogicSend_Para->Logic_Status = 0x00;
-        len = 2;
+        resp_local.Logic_Cmd = 0xFA;
+        resp_local.Logic_Len = 1;
+        resp_local.Logic_Status = 0x00;
+        len = 3;
         break;
     }
 
     if(len)
-    {    // Send status response
-        if(logic_adc_info.usb_status == USB_U3_CONNECT)
-        {
-            USBSSD->EP1_TX.UEP_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;             // USB3.0 send
-            USBSSD->EP1_TX.UEP_TX_CHAIN_LEN = 32;
-            USBSSD->EP1_TX.UEP_TX_CHAIN_EXP_NUMP = 1;
-        }
-        else if(logic_adc_info.usb_status == USB_U2_CONNECT)
-        {
-            USBHSD->UEP1_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;
-            USBHSD->UEP1_TX_LEN = 32;
-            USBHSD->UEP1_TX_CTRL = (USBHSD->UEP1_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_ACK;
-        }
+    {    // Non-blocking enqueue into 2-slot EP1 TX queue (P0-1)
+        LOGIC_EP1_Tx_Enqueue(&resp_local);
         len = 0;
     }
+
+    /* Re-arm EP1 OUT only after current command has completed (B06) */
+    LOGIC_EP1_Rx_Rearm(is_u3, is_u2);
 }
 
 /*********************************************************************
  * @fn      LOGIC_ADC_CMD_Send
  *
- * @brief   send Logic&adc status.
+ * @brief   Enqueue Logic&adc async status packet (returns 1=queued, 0=full).
  *
- * @return  none
+ * @return  1 if queued, 0 if queue full
  */
-void LOGIC_ADC_CMD_Send(uint8_t cmd, uint8_t status)
+uint8_t LOGIC_ADC_CMD_Send(uint8_t cmd, uint8_t status)
 {
-    pLogicSend_Para->Logic_Cmd = cmd | CMD_RETURN_PARA;
-    pLogicSend_Para->Logic_Len = 1;
-    pLogicSend_Para->Logic_Status = status;
-    if(logic_adc_info.usb_status == USB_U3_CONNECT)
-    {
-        USBSSD->EP1_TX.UEP_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;                 // USB3.0 send
-        USBSSD->EP1_TX.UEP_TX_CHAIN_LEN = 32;
-        USBSSD->EP1_TX.UEP_TX_CHAIN_EXP_NUMP = 1;
-    }
-    else if(logic_adc_info.usb_status == USB_U2_CONNECT)
-    {
-        USBHSD->UEP1_TX_DMA = (uint32_t)USBSS_EP1_Tx_Buf;
-        USBHSD->UEP1_TX_LEN = 32;
-        USBHSD->UEP1_TX_CTRL = (USBHSD->UEP1_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_ACK;
-    }
+    SENDLOGIC_PARA resp_local;
+    memset(&resp_local, 0x00, sizeof(SENDLOGIC_PARA));
+    resp_local.Logic_Cmd = cmd | CMD_RETURN_PARA;
+    resp_local.Logic_Len = 1;
+    resp_local.Logic_Status = status;
+    return LOGIC_EP1_Tx_Enqueue(&resp_local);
 }
 /*********************************************************************
  * @fn      LOGIC_Upload_State_Reset
@@ -615,18 +757,28 @@ void LOGIC_ADC_CMD_Send(uint8_t cmd, uint8_t status)
  */
 static void LOGIC_Upload_State_Reset(void)
 {
+    uint32_t usbss_en = NVIC_GetStatusIRQ(USBSS_IRQn);
+    uint32_t usbhs_en = NVIC_GetStatusIRQ(USBHS_IRQn);
+
     NVIC_DisableIRQ(UHSIF_IRQn);
     NVIC_DisableIRQ(USBSS_IRQn);
     NVIC_DisableIRQ(USBHS_IRQn);
     NVIC_DisableIRQ(HSADC_IRQn);
 
-    /* Stop the UHSIF engine and re-initialise its internal book-keeping as well.
-       Only resetting the reader-side cursors would leave the driver's own write
-       pointers (usb_endp2uhsif_total / usb_uhsif_Th0/Th1_count) stale, so after a
-       bus reset or a USB3.0 <-> USB2.0 fallback both sides would disagree about
-       which socket the next 16 KB burst belongs to. */
+    /* Stop both acquisition engines and reset ring-buffer state (NEW-03) */
     UHSIF_Start(DISABLE);
     UHSIF_Para_Init();
+    HSADC_Cmd(DISABLE);
+    HSADC->STATR = 0x07;
+
+    /* Only reset EP1 TX queue & EP1 OUT pending flags on disconnect; when transitioning
+       into U3/U2 connected, preserve any already-arrived first command so EP1 OUT never deadlocks (P0-3) */
+    if(logic_adc_info.usb_status == USB_NO_CONNECT)
+    {
+        LOGIC_EP1_Tx_Reset();
+        logic_adc_info.usb30_endp1_down = USB_SUCESEE_FLAG;
+        logic_adc_info.usb20_endp1_down = USB_SUCESEE_FLAG;
+    }
 
     /* UHSIF -> EP2 stream (reader side) */
     logic_adc_info.usb_endp2_up_count = 0;
@@ -634,13 +786,18 @@ static void LOGIC_Upload_State_Reset(void)
     logic_adc_info.pusb_endp2_th1_up = USBSS_EP2_Tx_Th1_Buf;
 
     /* HSADC -> EP3 stream (reader side + completion queue) */
+    logic_adc_info.usb30_endp3_up = USB_SUCESEE_FLAG;
+    logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
     logic_adc_info.usb_endp3_up_count = 0;
     adc_buf_rd = adc_buf_wr;                                                            /* drop pending frames, keep both cursors consistent */
     adc_buf_overflow = 0;
     logic_adc_info.adc_rec_total = 0;
 
-    /* Status flags / activity LED */
+    /* Status flags / overflow stats / activity LED */
     logic_adc_info.usb_ram_over_flag = 0;
+    logic_adc_info.last_overflow_type = 0;
+    logic_adc_info.logic_overflow_count = 0;
+    logic_adc_info.adc_overflow_count = 0;
     logic_adc_info.usb_trans_flag = DISABLE;
     logic_adc_info.usb_trans_count = 0;
     if(logic_adc_info.usb_status == USB_NO_CONNECT)
@@ -652,10 +809,11 @@ static void LOGIC_Upload_State_Reset(void)
         USB_LINK_ON();                                                                  /* link up: keep the LED on, do not extinguish it */
     }
 
-    NVIC_EnableIRQ(HSADC_IRQn);
-    NVIC_EnableIRQ(UHSIF_IRQn);
-    NVIC_EnableIRQ(USBSS_IRQn);
-    NVIC_EnableIRQ(USBHS_IRQn);
+    /* Restore ONLY previously enabled USB controller IRQs; never re-enable stopped UHSIF/HSADC IRQs (NEW-03) */
+    if(usbss_en)
+        NVIC_EnableIRQ(USBSS_IRQn);
+    if(usbhs_en)
+        NVIC_EnableIRQ(USBHS_IRQn);
 }
 
 /*********************************************************************
@@ -670,6 +828,9 @@ void LOGIC_UHSIF_Main_Process(void)
     uint16_t len, temp, temp1;
     static uint8_t last_usb_status = USB_NO_CONNECT;
 
+    /* Handle deferred USB 3.0 -> USB 2.0 fallback outside TIM12 ISR (NEW-07) */
+    USBSS_Fallback_Poll();
+
     /* Detect unplug / bus-reset / speed fallback and clean the stream state */
     if(logic_adc_info.usb_status != last_usb_status)
     {
@@ -681,53 +842,40 @@ void LOGIC_UHSIF_Main_Process(void)
     {    // USB3.0 connected
         if((logic_adc_info.usb30_endp2_up == USB_SUCESEE_FLAG) && logic_adc_info.usb_endp2uhsif_total)
         {                                                                                           // Buffer has data, USB can send
-            logic_adc_info.usb30_endp2_up = USB_BUSY_FLAG;                                          // Set USB3.0 endpoint 2 busy
-            if((logic_adc_info.usb_endp2_up_count & 0x01) == 0x00)
-            {
-                USBSSD->EP2_TX.UEP_TX_DMA = (uint32_t)logic_adc_info.pusb_endp2_th0_up;
-            }
-            else
-            {
-                USBSSD->EP2_TX.UEP_TX_DMA = (uint32_t)logic_adc_info.pusb_endp2_th1_up;
-            }
+            uint8_t slot = (uint8_t)(logic_adc_info.usb_endp2_up_count >> 1);
+            uint8_t *tx_ptr = ((logic_adc_info.usb_endp2_up_count & 0x01u) == 0u)
+                              ? (USBSS_EP2_Tx_Th0_Buf + ((uint32_t)slot * DEF_BUFF_SIZE))
+                              : (USBSS_EP2_Tx_Th1_Buf + ((uint32_t)slot * DEF_BUFF_SIZE));
             len = logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_endp2_up_count];           // Get valid data length from DRAM
             logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_endp2_up_count] = 0;             // Default clear data length
-            temp = len % DEF_USB_EP2_SS_SIZE;
-            temp1 = len / DEF_USB_EP2_SS_SIZE;
-            if(temp)
+            if((len > 0) && (len <= DEF_BUFF_SIZE))
             {
-                temp1 += 1;
-            }
-            else
-            {
-                temp = DEF_USB_EP2_SS_SIZE;
-            }
-            USBSSD->EP2_TX.UEP_TX_CHAIN_LEN = temp;
-            USBSSD->EP2_TX.UEP_TX_CHAIN_EXP_NUMP = temp1;
-            if((logic_adc_info.usb_endp2_up_count & 0x01) == 0x00)
-            {
-                logic_adc_info.pusb_endp2_th0_up += len;                                            // Buffer pointer advance
-            }
-            else
-            {
-                logic_adc_info.pusb_endp2_th1_up += len;                                            // Buffer pointer advance
+                logic_adc_info.usb30_endp2_up = USB_BUSY_FLAG;                                      // Set USB3.0 endpoint 2 busy
+                USBSSD->EP2_TX.UEP_TX_DMA = (uint32_t)tx_ptr;
+                temp = len % DEF_USB_EP2_SS_SIZE;
+                temp1 = len / DEF_USB_EP2_SS_SIZE;
+                if(temp)
+                {
+                    temp1 += 1;
+                }
+                else
+                {
+                    temp = DEF_USB_EP2_SS_SIZE;
+                }
+                USBSSD->EP2_TX.UEP_TX_CHAIN_LEN = temp;
+                USBSSD->EP2_TX.UEP_TX_CHAIN_EXP_NUMP = temp1;
             }
             logic_adc_info.usb_endp2_up_count++;
             __asm("fence");
-            __asm("fence");
-            if(logic_adc_info.usb_endp2_up_count == (DEF_UHSIF_TXBUF_CNT * 2 - 1))
-            {    // Pointer wrap to buffer head
-                logic_adc_info.pusb_endp2_th0_up = USBSS_EP2_Tx_Th0_Buf;
-            }
-            else if(logic_adc_info.usb_endp2_up_count == DEF_UHSIF_TXBUF_CNT * 2)
-            {    // Pointer wrap to buffer head
-                logic_adc_info.pusb_endp2_th1_up = USBSS_EP2_Tx_Th1_Buf;
+            if(logic_adc_info.usb_endp2_up_count >= (DEF_UHSIF_TXBUF_CNT * 2))
+            {
                 logic_adc_info.usb_endp2_up_count = 0;
             }
             __asm("fence");
             NVIC_DisableIRQ(USBSS_IRQn);
             NVIC_DisableIRQ(UHSIF_IRQn);
-            logic_adc_info.usb_endp2uhsif_total--;
+            if(logic_adc_info.usb_endp2uhsif_total)
+                logic_adc_info.usb_endp2uhsif_total--;
             NVIC_EnableIRQ(UHSIF_IRQn);
             NVIC_EnableIRQ(USBSS_IRQn);
             __asm("fence");
@@ -737,43 +885,30 @@ void LOGIC_UHSIF_Main_Process(void)
     {
         if((logic_adc_info.usb20_endp2_up == USB_SUCESEE_FLAG) && logic_adc_info.usb_endp2uhsif_total)
         {    // Buffer has data, USB can send
-
-            logic_adc_info.usb20_endp2_up = USB_BUSY_FLAG;
-            if((logic_adc_info.usb_endp2_up_count & 0x01) == 0x00)
-            {
-                USBHSD->UEP2_TX_DMA = (uint32_t)logic_adc_info.pusb_endp2_th0_up;
-            }
-            else
-            {
-                USBHSD->UEP2_TX_DMA = (uint32_t)logic_adc_info.pusb_endp2_th1_up;
-            }
+            uint8_t slot = (uint8_t)(logic_adc_info.usb_endp2_up_count >> 1);
+            uint8_t *tx_ptr = ((logic_adc_info.usb_endp2_up_count & 0x01u) == 0u)
+                              ? (USBSS_EP2_Tx_Th0_Buf + ((uint32_t)slot * DEF_BUFF_SIZE))
+                              : (USBSS_EP2_Tx_Th1_Buf + ((uint32_t)slot * DEF_BUFF_SIZE));
             len = logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_endp2_up_count];           // Get valid data length from DRAM
             logic_adc_info.usb_uhsif_reclen_buf[logic_adc_info.usb_endp2_up_count] = 0;             // Default clear data length
-            USBHSD->UEP2_TX_LEN = len;
-            USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_ACK;
-            if((logic_adc_info.usb_endp2_up_count & 0x01) == 0x00)
+            if((len > 0) && (len <= DEF_BUFF_SIZE))
             {
-                logic_adc_info.pusb_endp2_th0_up += len;                                            // Buffer pointer advance
-            }
-            else
-            {
-                logic_adc_info.pusb_endp2_th1_up += len;                                            // Buffer pointer advance
+                logic_adc_info.usb20_endp2_up = USB_BUSY_FLAG;
+                USBHSD->UEP2_TX_DMA = (uint32_t)tx_ptr;
+                USBHSD->UEP2_TX_LEN = len;
+                USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_ACK;
             }
             logic_adc_info.usb_endp2_up_count++;
             __asm("fence");
-            if(logic_adc_info.usb_endp2_up_count == (DEF_UHSIF_TXBUF_CNT * 2 - 1))
-            {    // Pointer wrap to buffer head
-                logic_adc_info.pusb_endp2_th0_up = USBSS_EP2_Tx_Th0_Buf;
-            }
-            else if(logic_adc_info.usb_endp2_up_count == DEF_UHSIF_TXBUF_CNT * 2)
-            {    // Pointer wrap to buffer head
-                logic_adc_info.pusb_endp2_th1_up = USBSS_EP2_Tx_Th1_Buf;
+            if(logic_adc_info.usb_endp2_up_count >= (DEF_UHSIF_TXBUF_CNT * 2))
+            {
                 logic_adc_info.usb_endp2_up_count = 0;
             }
             __asm("fence");
             NVIC_DisableIRQ(USBHS_IRQn);
             NVIC_DisableIRQ(UHSIF_IRQn);
-            logic_adc_info.usb_endp2uhsif_total--;
+            if(logic_adc_info.usb_endp2uhsif_total)
+                logic_adc_info.usb_endp2uhsif_total--;
             NVIC_EnableIRQ(UHSIF_IRQn);
             NVIC_EnableIRQ(USBHS_IRQn);
             __asm("fence");
@@ -817,6 +952,11 @@ void HSADC_IRQHandler(void)
         else
         {
             adc_buf_overflow++;
+            if(logic_adc_info.adc_overflow_count < 0xFFFFu)
+            {
+                logic_adc_info.adc_overflow_count++;
+            }
+            logic_adc_info.last_overflow_type = ADC_RAM_OVER;
         }
         HSADC_ClearITPendingBit(HSADC_IT_DMAEnd);
     }
@@ -884,26 +1024,29 @@ void LOGIC_ADC_Main_Process(void)
  */
 void LOGIC_ADC_RAMOVER_Process(void)
 {
-    if(logic_adc_info.usb_endp2uhsif_total >= 8 * 2)
+    if((logic_adc_info.usb_endp2uhsif_total >= 8 * 2) || (logic_adc_info.logic_overflow_count > 0))
     {
-        /* Report / print ONCE per acquisition session. Printing on every main-loop
-           iteration would block ~120 us on the 921600-baud UART, which drops the
-           EP2 drain rate below the UHSIF fill rate -> positive-feedback deadlock
-           that can never clear by itself. */
-        if( logic_adc_info.usb_ram_over_flag == 0 )
+        logic_adc_info.last_overflow_type = LOGIC_RAM_OVER;
+        /* Report / print ONCE per acquisition session; only latch flag when 0xBD actually enqueues (P0-1). */
+        if(logic_adc_info.usb_ram_over_flag == 0)
         {
-            DBG_PRINT("logic_over\n");
-            LOGIC_ADC_CMD_Send( CMD_LOGIC_OVER,LOGIC_RAM_OVER );
-            logic_adc_info.usb_ram_over_flag = 1;
+            if(LOGIC_ADC_CMD_Send(CMD_LOGIC_OVER, LOGIC_RAM_OVER))
+            {
+                DBG_PRINT("logic_over\n");
+                logic_adc_info.usb_ram_over_flag = 1;
+            }
         }
     }
-    if(logic_adc_info.adc_rec_total >= 2)
+    if((logic_adc_info.adc_rec_total >= 2) || (logic_adc_info.adc_overflow_count > 0))
     {
-        if( logic_adc_info.usb_ram_over_flag == 0 )
+        logic_adc_info.last_overflow_type = ADC_RAM_OVER;
+        if(logic_adc_info.usb_ram_over_flag == 0)
         {
-            DBG_PRINT("adc_over %d\n", adc_buf_overflow);                       /* dropped frames since last start / reconnect */
-            LOGIC_ADC_CMD_Send( CMD_LOGIC_OVER,ADC_RAM_OVER );
-            logic_adc_info.usb_ram_over_flag = 1;
+            if(LOGIC_ADC_CMD_Send(CMD_LOGIC_OVER, ADC_RAM_OVER))
+            {
+                DBG_PRINT("adc_over %d\n", adc_buf_overflow);                   /* dropped frames since last start / reconnect */
+                logic_adc_info.usb_ram_over_flag = 1;
+            }
         }
     }
 }
@@ -936,7 +1079,7 @@ void Get_Flash_Size(void)
  */
 void IAP_JUMP_Process(void)
 {
-    if(*(volatile uint32_t*)CalAddr == CheckNum)
+    if(logic_adc_info.iap_jump_flag)
     {
         DBG_PRINT("reset\n");
         Delay_Ms(10);
@@ -971,7 +1114,7 @@ void TIM1_INT_Init( u16 arr, u16 psc)
 
     TIM_ClearITPendingBit( TIM1, TIM_IT_Update );
 
-	NVIC_SetPriority(TIM1_UP_IRQn,0);
+	NVIC_SetPriority(TIM1_UP_IRQn, V5F_IRQ_PRIO(7, 0));
 	NVIC_EnableIRQ(TIM1_UP_IRQn);
 
     TIM_ITConfig(TIM1, TIM_IT_Update, ENABLE);

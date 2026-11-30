@@ -12,9 +12,11 @@
 
 #include "ch32h417_usbss_device.h"
 #include "ch32h417_usbhs_device.h"
+#include "ch32h417_logic.h"
 
 USBSS_Dev_Info_t USBSS_Dev_Info;
 volatile uint8_t USB_Enum_Status = UNINIT;
+volatile uint8_t usb_fallback_to_u2 = 0;
 
 /*********************************************************************
  * @fn      USBSS_RCC_Init
@@ -77,6 +79,8 @@ void USBSS_Device_Init(FunctionalState sta)
 
         USBSS_CFG_MOD();
         USBSS_Device_Endp_Init();
+        NVIC_SetPriority(USBSS_IRQn, V5F_IRQ_PRIO(0, 0));
+        NVIC_SetPriority(USBSS_LINK_IRQn, V5F_IRQ_PRIO(2, 0));
         NVIC_EnableIRQ(USBSS_IRQn);
         NVIC_EnableIRQ(USBSS_LINK_IRQn);
     }
@@ -127,11 +131,11 @@ void USBSS_Device_Endp_Init()
     USBSSD->UEP0_RX_DMA = (uint32_t)&USBSS_EP0_Buf;
 
     USBSSD->EP1_RX.UEP_RX_DMA = (uint32_t)&USBSS_EP1_Rx_Buf;
-    USBSSD->EP1_RX.UEP_RX_CHAIN_MAX_NUMP = DEF_ENDP1_OUT_BURST_LEVEL;
+    USBSSD->EP1_RX.UEP_RX_CHAIN_MAX_NUMP = 1;
 
     USBSSD->EP1_TX.UEP_TX_DMA = (uint32_t)&USBSS_EP1_Tx_Buf;
     USBSSD->EP1_TX.UEP_TX_CHAIN_LEN = DEF_USB_EP1_SS_SIZE;
-    /*¶Ëµã2ºÍ¶Ëµã3ÔÚ·¢ËÍº¯ÊýÖ®Ç°ÉèÖÃ£¬´Ë´¦²»ÐèÒª½øÐÐÉèÖÃ*/
+    /*ç«¯ç‚¹2å’Œç«¯ç‚¹3åœ¨å‘é€å‡½æ•°ä¹‹å‰è®¾ç½®ï¼Œæ­¤å¤„ä¸éœ€è¦è¿›è¡Œè®¾ç½®*/
 }
 /*********************************************************************
  * @fn      USBSS_Reset_Init
@@ -186,7 +190,7 @@ void USB_Timer_Init(void)
 
     TIM_ClearITPendingBit(TIM12, TIM_IT_Update);
 
-    NVIC_SetPriority(TIM12_IRQn, 0);
+    NVIC_SetPriority(TIM12_IRQn, V5F_IRQ_PRIO(6, 0));
 }
 
 /*********************************************************************
@@ -235,21 +239,35 @@ void TIM12_IRQHandler(void)
             if(u3_first_count > 2)
             {
                 u3_first_count = 0;
-                NVIC_DisableIRQ(USBSS_IRQn);
-                NVIC_DisableIRQ(USBSS_LINK_IRQn);
-                USBSS_Device_Init(DISABLE);
-                USBHS_Device_Init(ENABLE);
+                usb_fallback_to_u2 = 1;
                 USB_Timer_Start(DISABLE);
             }
         }
         if(USB_Enum_Status == U2_INIT)
         {
-            NVIC_DisableIRQ(USBSS_IRQn);
-            NVIC_DisableIRQ(USBSS_LINK_IRQn);
-            USBSS_Device_Init(DISABLE);
-            USBHS_Device_Init(ENABLE);
+            u3_first_count = 0;
+            usb_fallback_to_u2 = 1;
             USB_Timer_Start(DISABLE);
         }
+    }
+}
+
+/*********************************************************************
+ * @fn      USBSS_Fallback_Poll
+ *
+ * @brief   Execute deferred USB 3.0 -> USB 2.0 fallback in main loop (NEW-07).
+ *
+ * @return  none
+ */
+void USBSS_Fallback_Poll(void)
+{
+    if(usb_fallback_to_u2)
+    {
+        usb_fallback_to_u2 = 0;
+        NVIC_DisableIRQ(USBSS_IRQn);
+        NVIC_DisableIRQ(USBSS_LINK_IRQn);
+        USBSS_Device_Init(DISABLE);
+        USBHS_Device_Init(ENABLE);
     }
 }
 
@@ -336,6 +354,8 @@ void USBSS_LINK_Handle(USBSSH_TypeDef* USBSSHx)
             USBSS_Dev_Info.u2_enable = DISABLE;
             USBSS_Reset_Init(ENABLE);
             USBSS_DevEnumStatus = 0;
+            logic_adc_info.usb_status = USB_NO_CONNECT;
+            USB_LINK_OFF();
             USBSSHx->LINK_CTRL &= ~LINK_HOT_RESET;    // HOT RESET end(device mode)
         }
         else if(link_state == LINK_STATE_INACTIVE)
@@ -354,8 +374,10 @@ void USBSS_LINK_Handle(USBSSH_TypeDef* USBSSHx)
     {
         USBSSHx->LINK_INT_FLAG = LINK_IF_TERM_PRES;
         USBSS_DevEnumStatus = 0;
-        if(USBSSHx->LINK_STATUS & LINK_RX_TERM_PRES)
+        if(!(USBSSHx->LINK_STATUS & LINK_RX_TERM_PRES))
         {
+            logic_adc_info.usb_status = USB_NO_CONNECT;
+            USB_LINK_OFF();
         }
     }
     else if(link_int & LINK_IF_RX_LMP_TOUT)    // port config err
@@ -418,10 +440,14 @@ void USBSS_LINK_Handle(USBSSH_TypeDef* USBSSHx)
             {
                 if(USBSSHx->LINK_LMP_RX_DATA0 & (0x02 << 9))
                 {
+#ifdef DEF_UP_U1_EN
                     USBSSD->LINK_CFG |= LINK_U1_ALLOW;
-                    USBSSD->LINK_CFG |= LINK_U2_ALLOW;
                     USBSS_Dev_Info.u1_enable = ENABLE;
+#endif
+#ifdef DEF_UP_U2_EN
+                    USBSSD->LINK_CFG |= LINK_U2_ALLOW;
                     USBSS_Dev_Info.u2_enable = ENABLE;
+#endif
                 }
                 else
                 {
@@ -439,6 +465,8 @@ void USBSS_LINK_Handle(USBSSH_TypeDef* USBSSHx)
         if(USBSSHx->LINK_STATUS & LINK_RX_WARM_RST)
         {
             USBSS_DevEnumStatus = 0;
+            logic_adc_info.usb_status = USB_NO_CONNECT;
+            USB_LINK_OFF();
             USBSS_Reset_Init(ENABLE);    // WARM RESET Init
             USBSSHx->LINK_CTRL |= LINK_GO_DISABLED;
             __NOP();

@@ -204,7 +204,7 @@ const uint8_t MyBOSDesc[] =
     0x0F,
     0x2A,
     0x00,
-    0x01,
+    0x03,
     /* USB 2.0 Extension Descriptor */
     0x07,
     0x10,
@@ -298,7 +298,7 @@ const uint8_t SS_ConfigDescriptor[] =
     0x01,    // bConfigurationValue
     0x00,    // iConfiguration
     0x80,    // bmAttributes: Bus Powered; Remote Wakeup
-    0x64,    // MaxPower: 100mA
+    0x19,    // MaxPower: 200mA (25 * 8mA in USB 3.0)
 
     /* Interface Descriptor (Keyboard) */
     0x09,    // bLength

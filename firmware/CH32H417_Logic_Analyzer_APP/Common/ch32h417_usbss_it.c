@@ -69,16 +69,25 @@ void USBSS_LINK_IRQHandler( void )
  */
 uint8_t USBSS_Endp_Clear_Frature( uint8_t dir_endp )
 {
+    uint8_t ep = (uint8_t)( dir_endp & DEF_UEP_MASK );
     if(( dir_endp & DEF_UEP_IN ))
     {
         USBSS_EP_TX_TypeDef* endp = (USBSS_EP_TX_TypeDef*)( &USBSSD->EP1_TX + ((( dir_endp - 1 ) & 0x7f ) * 2));
         endp->UEP_TX_CR = USBSS_EP_TX_CLR | USBSS_EP_TX_CHAIN_CLR;
+        if( ep == DEF_UEP1 )
+            logic_adc_info.usb30_endp1_up = USB_SUCESEE_FLAG;
+        else if( ep == DEF_UEP2 )
+            logic_adc_info.usb30_endp2_up = USB_SUCESEE_FLAG;
+        else if( ep == DEF_UEP3 )
+            logic_adc_info.usb30_endp3_up = USB_SUCESEE_FLAG;
     }
     else
     {
         USBSS_EP_RX_TypeDef* endp = (USBSS_EP_RX_TypeDef*)( &USBSSD->EP1_RX + ( dir_endp - 1 ) * 2 );
         endp->UEP_RX_CR |= USBSS_EP_RX_CLR | USBSS_EP_RX_CHAIN_CLR;
-        endp->UEP_RX_CHAIN_MAX_NUMP = DEF_ENDP1_OUT_BURST_LEVEL;
+        endp->UEP_RX_CHAIN_MAX_NUMP = (ep == DEF_UEP1) ? 1 : DEF_ENDP1_OUT_BURST_LEVEL;
+        if( ep == DEF_UEP1 )
+            logic_adc_info.usb30_endp1_down = 0;
     }
     return 0x00;
 }
@@ -562,6 +571,7 @@ void USBSS_IRQHandler( void )
                 /* end-point 1 data in interrupt */
                 case DEF_UEP1:
                     USBSSD->EP1_TX.UEP_TX_CHAIN_ST |= USBSS_EP_TX_CHAIN_IF;
+                    logic_adc_info.usb30_endp1_up = USB_SUCESEE_FLAG;
                     break;
                 case DEF_UEP2:      // Endpoint 2 is used for parallel port acquisition data transfer
                     USBSSD->EP2_TX.UEP_TX_CHAIN_ST |= USBSS_EP_TX_CHAIN_IF;
@@ -585,11 +595,9 @@ void USBSS_IRQHandler( void )
                     USBSSD->UEP0_RX_CTRL = USBSS_EP0_RX_ERDY | USBSS_EP0_RX_ACK ;       // ready status step
                     break;
 
-                /* end-point 1 data out interrupt */
+                /* end-point 1 data out interrupt (re-armed in LOGIC_ADC_CMD_Process after command completes, B06) */
                 case DEF_UEP1:
                     logic_adc_info.usb30_endp1_down = 0x01;
-                    USBSSD->EP1_RX.UEP_RX_DMA = (uint32_t)&USBSS_EP1_Rx_Buf;
-                    USBSSD->EP1_RX.UEP_RX_CHAIN_MAX_NUMP = DEF_ENDP1_OUT_BURST_LEVEL;
                     USBSSD->EP1_RX.UEP_RX_CHAIN_ST |= USBSS_EP_RX_CHAIN_IF;
                     break;
 

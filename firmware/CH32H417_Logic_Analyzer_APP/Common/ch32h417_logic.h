@@ -35,8 +35,17 @@ extern "C"
 #define CMD_GET_ADC_PARA    0xAA                                                /* Get ADC acquisition parameters */
 #define CMD_GET_ADC_CHANNEL 0xAB                                                /* Get ADC acquisition channel */
 #define CMD_LOGIC_OVER      0xAD                                                /* Logic analyzer or ADC buffer overflow. status=1: logic overflow, status=2: ADC overflow */
-#define CMD_GET_VERSION     0xAC                                                /* Get firmware version */
-#define CMD_SET_IAP         0xAE                                                /* IAP upgrade command */
+#define CMD_GET_VERSION         0xAC                                            /* Get firmware version */
+#define CMD_SET_IAP             0xAE                                            /* IAP upgrade command */
+#define CMD_GET_CAPTURE_STATS   0xAF                                            /* Get capture overflow/link stats */
+
+/* Safe DAC2 code bounds for WEU6 U8 (TPS62A02DRLR: 33 ≈ 3.32V, 751 ≈ 1.16V) */
+#define LOGIC_DAC_MIN           33
+#define LOGIC_DAC_MAX           751
+#define LOGIC_DAC_DEFAULT       34
+
+/* V5F PFIC priority encoding (CSR 0x804=0x0F: 8-level nesting, bit[7:5]=preempt, bit[4]=sub) */
+#define V5F_IRQ_PRIO(preempt, sub) ((uint8_t)((((preempt) & 0x07u) << 5) | (((sub) & 0x01u) << 4)))
 
 #define SOFTWARE_VERSION    0x00
 #define HARDWARE_VERSION    0x02
@@ -103,10 +112,16 @@ typedef __attribute__((aligned(1))) struct _LOGIC_ADC_param
     uint8_t adc_channel;                                                        /* ADC channel: 0=ch0, 1=ch1 */
     uint8_t adc_flag;                                                           /* ADC buffer flag: 0=buf0, 1=buf1 */
     /* USB status - logic */
-    uint8_t volatile usb_status;                                                /* USB connection: 0x01=USB3.0, 0x02=USB2.0 */
+    uint8_t volatile usb_status;                                                /* USB connection: 0x01=USB2.0, 0x02=USB3.0 */
     uint8_t volatile usb30_endp1_down;                                          /* USB3.0 EP1 RX flag */
     uint8_t volatile usb20_endp1_down;                                          /* USB2.0 EP1 RX flag */
-    uint8_t volatile usb_ram_over_flag;                                         /* USB RAM overflow flag */
+    uint8_t volatile usb30_endp1_up;                                            /* USB3.0 EP1 TX busy flag */
+    uint8_t volatile usb20_endp1_up;                                            /* USB2.0 EP1 TX busy flag */
+    uint8_t volatile usb_ram_over_flag;                                         /* USB RAM overflow reported flag */
+    uint8_t volatile last_overflow_type;                                        /* Last session overflow type (0/1/2) */
+    uint16_t volatile logic_overflow_count;                                     /* Logic full-buffer overflow count (saturated) */
+    uint16_t volatile adc_overflow_count;                                       /* ADC dropped-frame count (saturated) */
+    uint8_t volatile iap_jump_flag;                                             /* RAM flag to trigger IAP reset */
     uint8_t* pusb_endp2_th0_up;                                                 /* USB TX buffer pointer */
     uint8_t* pusb_endp2_th1_up;                                                 /* USB TX buffer pointer */
     uint8_t volatile usb30_endp2_up;                                            /* USB3.0 EP2 TX flag (logic upload) */
@@ -133,7 +148,7 @@ extern void LOGIC_ADC_Main_Process(void);                                       
 extern void LOGIC_Para_Init(void);                                              /* Parameter initialization */
 extern void LOGIC_ADC_CMD_Process(void);                                        /* Logic & ADC command processing */
 extern void Dac_Init(void);                                                     /* DAC output initialization */
-extern void LOGIC_ADC_CMD_Send(uint8_t cmd, uint8_t status);                    /* Report command status */
+extern uint8_t LOGIC_ADC_CMD_Send(uint8_t cmd, uint8_t status);                 /* Enqueue/report command status (1=queued, 0=full) */
 extern void LOGIC_ADC_RAMOVER_Process(void);                                    /* RAM overflow handler */
 extern void Get_Flash_Size(void);                                               /* Get flash size for IAP upgrade */
 extern void IAP_JUMP_Process(void);                                             /* Jump to IAP bootloader */
