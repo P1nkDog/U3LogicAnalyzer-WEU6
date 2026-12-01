@@ -375,15 +375,18 @@ void HSADC_Function_Stop(void)
 {
     HSADC_Cmd(DISABLE);
     NVIC_DisableIRQ(HSADC_IRQn);
-    /* Clear in-flight EP3 hardware DMA chain ONLY (do not set USBSS_EP_TX_CLR so USB3 SeqNum stays intact) */
-    if(logic_adc_info.usb_status == USB_U3_CONNECT)
+    /* Clear in-flight EP3 hardware DMA chain ONLY when actively streaming (do not touch EP3 when idle) */
+    if(logic_adc_info.usb_trans_flag == ENABLE)
     {
-        USBSSD->EP3_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
-    }
-    else if(logic_adc_info.usb_status == USB_U2_CONNECT)
-    {
-        USBHSD->UEP3_TX_CTRL = (USBHSD->UEP3_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
-        USBHSD->UEP3_TX_LEN = 0;
+        if(logic_adc_info.usb_status == USB_U3_CONNECT)
+        {
+            USBSSD->EP3_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
+        }
+        else if(logic_adc_info.usb_status == USB_U2_CONNECT)
+        {
+            USBHSD->UEP3_TX_CTRL = (USBHSD->UEP3_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
+            USBHSD->UEP3_TX_LEN = 0;
+        }
     }
     logic_adc_info.usb30_endp3_up = USB_SUCESEE_FLAG;
     logic_adc_info.usb20_endp3_up = USB_SUCESEE_FLAG;
@@ -589,15 +592,18 @@ void LOGIC_ADC_CMD_Process(void)
     case CMD_SET_STOP: /* Stop acquisition (no response for PulseView compatibility; keep overflow stats for 0xAF) */
         NVIC_DisableIRQ(UHSIF_IRQn);
         UHSIF_Start(DISABLE);                                                   // Stop data acquisition
-        if(logic_adc_info.usb_status == USB_U3_CONNECT)
+        if(logic_adc_info.usb_trans_flag == ENABLE)
         {
-            /* Clear in-flight DMA chain ONLY; do not set USBSS_EP_TX_CLR so USB3 SeqNum stays intact (P0-2) */
-            USBSSD->EP2_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
-        }
-        else if(logic_adc_info.usb_status == USB_U2_CONNECT)
-        {
-            USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
-            USBHSD->UEP2_TX_LEN = 0;
+            if(logic_adc_info.usb_status == USB_U3_CONNECT)
+            {
+                /* Clear in-flight DMA chain ONLY when actively streaming; do not disturb idle EP2 */
+                USBSSD->EP2_TX.UEP_TX_CR = USBSS_EP_TX_CHAIN_CLR;
+            }
+            else if(logic_adc_info.usb_status == USB_U2_CONNECT)
+            {
+                USBHSD->UEP2_TX_CTRL = (USBHSD->UEP2_TX_CTRL & ~USBHS_UEP_T_RES_MASK) | USBHS_UEP_T_RES_NAK;
+                USBHSD->UEP2_TX_LEN = 0;
+            }
         }
         UHSIF_Para_Init();
         logic_adc_info.usb_trans_flag = DISABLE;

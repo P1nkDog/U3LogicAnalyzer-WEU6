@@ -196,15 +196,15 @@ const uint8_t MyQuaDesc[] =
     0x00,
 };
 
-/* Device BOS Descriptor */
+/* Device BOS Descriptor (22 bytes: USB 2.0 Ext + SuperSpeed 5Gbps, U1/U2 exit lat = 0) */
 const uint8_t MyBOSDesc[] = 
 {
     /* Binary Object Store (BOS) Descriptor */
     0x05,
     0x0F,
-    0x2A,
+    0x16,
     0x00,
-    0x03,
+    0x02,
     /* USB 2.0 Extension Descriptor */
     0x07,
     0x10,
@@ -221,31 +221,9 @@ const uint8_t MyBOSDesc[] =
     0x0E,
     0x00,
     0x10,
-    0x0A,
-    0x20,
+    0x00,    /* bU1DevExitLat = 0 (U1 disabled) */
+    0x00,    /* wU2DevExitLat = 0 (U2 disabled) */
     0x00,
-    /* SuperSpeedPlus USB Device Capability */
-    0x14,
-    0x10,
-    0x0A,
-    0x00,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    0x00,
-    0x11,
-    0x00,
-    0x00,
-    0x30,
-    0x40,
-    0x0A,
-    0x00,
-    0xB0,
-    0x40,
-    0x0A,
-    0x00,
-
 };
 
 /* USB Full-Speed Mode, Other speed configuration Descriptor */
@@ -539,9 +517,9 @@ const uint8_t MyBOSDesc_SS[] =
     0x0e,
     0x00,
     0x01,
-    0x0a,
-    0xff,
-    0x07
+    0x00,    /* bU1DevExitLat = 0 (U1 disabled) */
+    0x00,    /* wU2DevExitLat = 0 (U2 disabled) */
+    0x00
 };
 
 const uint8_t MSOS20DescriptorSet[] = 
