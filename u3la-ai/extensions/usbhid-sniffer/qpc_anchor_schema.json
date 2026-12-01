@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://u3la-ai.local/schemas/qpc_anchor_schema.json",
+  "title": "U3LA QPC Time Anchor & External USB HID Event Capture Schema",
+  "description": "Shared Windows QueryPerformanceCounter (QPC) time anchor schema compatible with `u3la-engine capture` timing output for microsecond-level cross-domain alignment between logic analyzer waveforms and external USB HID reports.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "timing",
+    "hid_events"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "source": {
+      "type": "string",
+      "description": "Producer identifier, e.g. 'usbhid-sniffer' or 'usbhid-sniffer-mock'."
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "vid": { "type": "string", "pattern": "^0x[0-9A-Fa-f]{4}$" },
+        "pid": { "type": "string", "pattern": "^0x[0-9A-Fa-f]{4}$" },
+        "product": { "type": "string" }
+      }
+    },
+    "timing": {
+      "type": "object",
+      "description": "Matches u3la-engine capture `timing` anchor fields.",
+      "required": [
+        "qpc_frequency_hz",
+        "qpc_before_start",
+        "qpc_first_packet",
+        "qpc_after_stop",
+        "unix_start_us"
+      ],
+      "properties": {
+        "qpc_frequency_hz": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Windows QueryPerformanceFrequency in Hz (typically 10000000)."
+        },
+        "qpc_before_start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "QPC counter immediately before capture/sniffer start."
+        },
+        "qpc_first_packet": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "QPC counter when first data packet/report arrived (0 if none)."
+        },
+        "qpc_after_stop": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "QPC counter immediately after capture/sniffer stop."
+        },
+        "unix_start_us": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Wall-clock UTC epoch timestamp in microseconds at capture start."
+        }
+      }
+    },
+    "hid_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "seq",
+          "qpc_ticks",
+          "length",
+          "data_hex"
+        ],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 0 },
+          "qpc_ticks": { "type": "integer", "minimum": 0 },
+          "report_id": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "length": { "type": "integer", "minimum": 0 },
+          "data_hex": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}
