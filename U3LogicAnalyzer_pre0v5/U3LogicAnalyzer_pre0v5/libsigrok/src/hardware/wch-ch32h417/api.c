@@ -430,8 +430,16 @@ static int config_get(uint32_t key, GVariant **data,
 		*data = g_variant_new_double((double)devc->adc_bias);
 		break;
 	case SR_CONF_THRESHOLD_VALUE_1:
+	{
+		if (devc->device_handle && devc->device_handle != CH375_INVALID_HANDLE)
+		{
+			uint16_t hw_level = 0;
+			if (ch32h417_get_logic_level(sdi, &hw_level) == SR_OK)
+				devc->threshold_value_1 = hw_level;
+		}
 		*data = g_variant_new_uint64(devc->threshold_value_1);
-		break;
+	}
+	break;
 	default:
 		return SR_ERR_NA;
 	}

@@ -528,6 +528,7 @@ SR_PRIV struct dev_context *ch32h417_dev_new(void)
 	devc->sample_width = SAMPLE_WIDTH_16BIT;
 	devc->num_channels = 16; /* 默认16通道 */
 	devc->voltage_level = VOLTAGE_3_3V;
+	devc->threshold_value_1 = 34; /* WEU6 固件上电安全默认值 (3.32 V) */
 	devc->adc_width = ADC_WIDTH_10BIT;
 	devc->adc_channel = ADC_CHANNEL_1;
 	devc->adc_ratio = 1.0f;  /* WEU6 硬件模拟前端无分压网络，默认增益比为 1.0 */
@@ -1529,17 +1530,7 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			(devc->mode == MODE_ADC) ? "ADC" : "logic",
 			upload_size, devc->buffer_size);
 
-	/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
-	if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))
-	{
-		sr_warn("Failed to reset upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
-	}
-	if (!ch375_set_buf_upload_ex(devc->device_index, 1, pipe_num, upload_size))
-	{
-		sr_warn("Failed to enable upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
-	}
-
-	/* 配置通道 */
+	/* 配置通道 (先停机与配参，再挂载单管道缓冲上传 URB，最后启动采集，避免先挂 URB 再清链竞态) */
 	if (devc->mode == MODE_LOGIC_ANALYZER)
 	{
 		/* 先发送停止命令，确保设备处于空闲状态 */
@@ -1557,10 +1548,21 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			return ret;
 		}
 
+		/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
+		if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))
+		{
+			sr_warn("Failed to reset upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
+		}
+		if (!ch375_set_buf_upload_ex(devc->device_index, 1, pipe_num, upload_size))
+		{
+			sr_warn("Failed to enable upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
+		}
+
 		/* 开始逻辑分析仪采集 */
 		ret = ch32h417_start_logic(sdi);
 		if (ret != SR_OK)
 		{
+			ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, 0);
 			sr_err("Failed to start logic acquisition.");
 			return ret;
 		}
@@ -1618,10 +1620,21 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			return ret;
 		}
 
+		/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
+		if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))
+		{
+			sr_warn("Failed to reset upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
+		}
+		if (!ch375_set_buf_upload_ex(devc->device_index, 1, pipe_num, upload_size))
+		{
+			sr_warn("Failed to enable upload buffer pipe %lu for device at index %d", pipe_num, devc->device_index);
+		}
+
 		/* 开始ADC采集 */
 		ret = ch32h417_start_adc(sdi);
 		if (ret != SR_OK)
 		{
+			ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, 0);
 			sr_err("Failed to start ADC acquisition.");
 			return ret;
 		}
