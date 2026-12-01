@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(u3la_engine VERSION 0.1.0 LANGUAGES C)
+project(u3la_engine VERSION 0.2.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -17,14 +17,20 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0>=2.32.0)
+pkg_check_modules(LIBZIP REQUIRED IMPORTED_TARGET libzip>=0.10)
 pkg_check_modules(SIGROK REQUIRED IMPORTED_TARGET libsigrok)
 pkg_check_modules(SIGROKDECODE REQUIRED IMPORTED_TARGET libsigrokdecode)
 
 add_executable(u3la-engine
     src/main.c
     src/json_out.c
+    src/sr_reader.c
     src/cmd_info.c
     src/cmd_capture.c
+    src/cmd_discover.c
+    src/cmd_measure.c
+    src/cmd_decode.c
+    src/cmd_slice.c
 )
 
 target_include_directories(u3la-engine PRIVATE
@@ -34,6 +40,7 @@ target_include_directories(u3la-engine PRIVATE
 target_link_libraries(u3la-engine PRIVATE
     PkgConfig::SIGROK
     PkgConfig::SIGROKDECODE
+    PkgConfig::LIBZIP
     PkgConfig::GLIB
     m
 )

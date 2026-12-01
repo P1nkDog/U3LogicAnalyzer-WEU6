@@ -6,6 +6,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+static char g_exe_dir[1024] = {0};
+
+static void init_exe_dir(const char *argv0)
+{
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, g_exe_dir, (DWORD)sizeof(g_exe_dir) - 1);
+    if (n > 0 && n < sizeof(g_exe_dir)) {
+        g_exe_dir[n] = '\0';
+        char *slash = strrchr(g_exe_dir, '\\');
+        char *fslash = strrchr(g_exe_dir, '/');
+        char *last = (slash > fslash) ? slash : fslash;
+        if (last) *last = '\0';
+        return;
+    }
+#endif
+    if (argv0) {
+        snprintf(g_exe_dir, sizeof(g_exe_dir), "%s", argv0);
+        char *slash = strrchr(g_exe_dir, '\\');
+        char *fslash = strrchr(g_exe_dir, '/');
+        char *last = (slash > fslash) ? slash : fslash;
+        if (last) {
+            *last = '\0';
+            return;
+        }
+    }
+    snprintf(g_exe_dir, sizeof(g_exe_dir), ".");
+}
+
+const char *u3la_get_exe_dir(void)
+{
+    return g_exe_dir[0] ? g_exe_dir : ".";
+}
+
 static int sr_stderr_log_cb(void *cb_data, int loglevel, const char *format, va_list args)
 {
     (void)cb_data;
@@ -173,6 +210,10 @@ static void print_help_stderr(void)
             "Commands:\n"
             "  info       Inspect connected device, USB version, samplerates, and WEU6 profile\n"
             "  capture    Capture logic or ADC waveform to .sr with QPC timestamps and health stats\n"
+            "  discover   Offline 16-channel blind profiling and I2C/SPI/UART candidate scoring\n"
+            "  measure    Offline pulse/period/frequency and inter-channel delay measurements\n"
+            "  decode     Offline protocol decoding via libsigrokdecode with transaction aggregation\n"
+            "  slice      Export compressed edge-transition stream for a time window\n"
             "\n"
             "Global options:\n"
             "  -h, --help      Show usage and emit JSON descriptor\n"
@@ -183,6 +224,8 @@ static void print_help_stderr(void)
 
 int main(int argc, char **argv)
 {
+    init_exe_dir(argc > 0 ? argv[0] : NULL);
+
     int argi = 1;
     bool verbose = false;
 
@@ -202,6 +245,10 @@ int main(int argc, char **argv)
             u3la_json_begin_array(&j);
             u3la_json_string(&j, "info");
             u3la_json_string(&j, "capture");
+            u3la_json_string(&j, "discover");
+            u3la_json_string(&j, "measure");
+            u3la_json_string(&j, "decode");
+            u3la_json_string(&j, "slice");
             u3la_json_end_array(&j);
             u3la_json_end_object(&j);
             fflush(stdout);
@@ -227,13 +274,28 @@ int main(int argc, char **argv)
 
     if (argi >= argc) {
         print_help_stderr();
-        u3la_emit_error_json("MISSING_COMMAND", "Subcommand required: info | capture");
+        u3la_emit_error_json("MISSING_COMMAND",
+                             "Subcommand required: info | capture | discover | measure | decode | slice");
         return 1;
     }
 
     const char *cmd = argv[argi++];
     int sub_argc = argc - argi;
     char **sub_argv = &argv[argi];
+
+    /* Offline commands do not need libsigrok hardware driver initialization */
+    if (strcmp(cmd, "discover") == 0) {
+        return u3la_cmd_discover(sub_argc, sub_argv);
+    }
+    if (strcmp(cmd, "measure") == 0) {
+        return u3la_cmd_measure(sub_argc, sub_argv);
+    }
+    if (strcmp(cmd, "decode") == 0) {
+        return u3la_cmd_decode(sub_argc, sub_argv);
+    }
+    if (strcmp(cmd, "slice") == 0) {
+        return u3la_cmd_slice(sub_argc, sub_argv);
+    }
 
     sr_log_callback_set(sr_stderr_log_cb, NULL);
     sr_log_loglevel_set(verbose ? SR_LOG_DBG : SR_LOG_WARN);
@@ -251,7 +313,9 @@ int main(int argc, char **argv)
         rc = u3la_cmd_capture(ctx, sub_argc, sub_argv);
     } else {
         char msg[256];
-        snprintf(msg, sizeof(msg), "Unknown command '%s' (expected: info | capture)", cmd);
+        snprintf(msg, sizeof(msg),
+                 "Unknown command '%s' (expected: info | capture | discover | measure | decode | slice)",
+                 cmd);
         u3la_emit_error_json("UNKNOWN_COMMAND", msg);
         rc = 1;
     }

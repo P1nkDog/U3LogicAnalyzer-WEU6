@@ -9,7 +9,7 @@
 #include <glib.h>
 #include <libsigrok/libsigrok.h>
 
-#define U3LA_ENGINE_VERSION "0.1.0"
+#define U3LA_ENGINE_VERSION "0.2.0"
 #define U3LA_DRIVER_NAME "wch-ch32h417"
 
 /* WEU6 hardware physical profile constants */
@@ -68,8 +68,42 @@ void u3la_json_kv_double(u3la_json_t *j, const char *key, double val);
 void u3la_json_kv_bool(u3la_json_t *j, const char *key, bool val);
 void u3la_json_kv_null(u3la_json_t *j, const char *key);
 
+/* Offline .sr archive metadata & streaming reader (sr_reader.c) */
+typedef struct {
+    uint64_t samplerate_hz;
+    uint8_t unitsize;
+    uint8_t total_probes;
+    char probe_names[U3LA_WEU6_LOGIC_CHANNELS][32];
+    char capturefile[64];
+    uint64_t total_samples;
+} u3la_sr_meta_t;
+
+/* Callback receives a contiguous chunk of logic samples within the requested window.
+ * Return 0 to continue streaming, non-zero to stop early. */
+typedef int (*u3la_sr_chunk_cb)(uint64_t chunk_start_sample,
+                                const uint8_t *data,
+                                uint64_t num_samples,
+                                uint8_t unitsize,
+                                void *user_data);
+
+int u3la_sr_read_meta(const char *path, u3la_sr_meta_t *meta,
+                      char *err_msg, size_t err_msg_sz);
+int u3la_sr_stream_window(const char *path, const u3la_sr_meta_t *meta,
+                          uint64_t start_sample, uint64_t end_sample,
+                          u3la_sr_chunk_cb cb, void *user_data,
+                          char *err_msg, size_t err_msg_sz);
+int u3la_sr_find_probe(const u3la_sr_meta_t *meta, const char *name);
+bool u3la_sr_parse_channel_list(const u3la_sr_meta_t *meta, const char *spec,
+                                uint16_t *out_mask, int *out_indices, int *out_count,
+                                char *err_msg, size_t err_msg_sz);
+void u3la_sr_compute_window(const u3la_sr_meta_t *meta,
+                            bool has_start_ms, double start_ms,
+                            bool has_end_ms, double end_ms,
+                            uint64_t *out_start_sample, uint64_t *out_end_sample);
+
 /* Common helpers */
 void u3la_emit_error_json(const char *code, const char *message);
+const char *u3la_get_exe_dir(void);
 struct sr_dev_driver *u3la_find_driver(struct sr_context *ctx, const char *name);
 int u3la_sr_config_set(const struct sr_dev_inst *sdi,
                        const struct sr_channel_group *cg,
@@ -88,5 +122,9 @@ double u3la_dac_to_threshold_v(uint16_t code);
 /* Subcommands */
 int u3la_cmd_info(struct sr_context *ctx, int argc, char **argv);
 int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv);
+int u3la_cmd_discover(int argc, char **argv);
+int u3la_cmd_measure(int argc, char **argv);
+int u3la_cmd_decode(int argc, char **argv);
+int u3la_cmd_slice(int argc, char **argv);
 
 #endif /* U3LA_H */
