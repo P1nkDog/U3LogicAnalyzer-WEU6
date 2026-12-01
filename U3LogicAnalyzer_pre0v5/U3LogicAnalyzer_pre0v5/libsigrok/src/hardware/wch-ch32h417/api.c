@@ -492,7 +492,20 @@ static int config_set(uint32_t key, GVariant *data,
 	break;
 	case SR_CONF_NUM_LOGIC_CHANNELS:
 	{
-		uint64_t num = g_variant_get_uint64(data);
+		uint64_t num;
+		if (g_variant_is_of_type(data, G_VARIANT_TYPE_INT32)) {
+			int32_t v = g_variant_get_int32(data);
+			if (v < 0) {
+				sr_err("Invalid channel count: %d (must be 8 or 16)", v);
+				return SR_ERR_ARG;
+			}
+			num = (uint64_t)v;
+		} else if (g_variant_is_of_type(data, G_VARIANT_TYPE_UINT64)) {
+			num = g_variant_get_uint64(data);
+		} else {
+			sr_err("Unsupported variant type for SR_CONF_NUM_LOGIC_CHANNELS");
+			return SR_ERR_ARG;
+		}
 		if (num != 8 && num != 16)
 		{
 			sr_err("Invalid channel count: %" PRIu64 " (must be 8 or 16)", num);

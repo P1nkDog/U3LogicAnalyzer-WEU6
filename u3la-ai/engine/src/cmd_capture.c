@@ -544,7 +544,7 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
 
         if (mode == U3LA_MODE_LOGIC) {
             ret = u3la_sr_config_set(sdi, NULL, SR_CONF_NUM_LOGIC_CHANNELS,
-                                     g_variant_new_uint64(channels));
+                                     g_variant_new_int32((gint32)channels));
             if (ret != SR_OK) {
                 sr_dev_close(sdi);
                 u3la_emit_error_json("CONFIG_ERROR", "Failed to set logic channel count");
