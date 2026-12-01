@@ -8,51 +8,49 @@
 
 ### 1. 项目简介与硬件来源
 
-**U3LogicAnalyzer-WEU6** 是基于开源 **Q2H2 CH32H417 v2.0** 逻辑分析仪固件，针对 **CH32H417WEU6（QFN68 封装）** 硬件平台移植并完成并发稳定性加固的嵌入式固件仓库（内含固件源码、PCB 制板 Gerber 与嘉立创 EDA 工程）。
+**U3LogicAnalyzer-WEU6** 是面向 **CH32H417WEU6（QFN68 封装）USB 3.0 逻辑分析仪 & 双通道示波器** 的全栈开源软硬件仓库，基于开源 **Q2H2 CH32H417 v2.0** 移植并深度加固，完整包含：
 
+- **双核嵌入式固件（`firmware/`）**：IAP 引导固件（`fw-iap-v0.2.0`）与并发加固版 APP 主程序（`fw-app-v0.2.2`）
+- **Windows 图形上位机（`U3LogicAnalyzer_pre0v5/`）**：基于 `libsigrok` + `libsigrokdecode` + `PulseView` 深度修复与打包的 `LogicAnalyzer`（`host-v0.5.1`，提供 `.exe` 安装包与绿色便携 `.zip`）
+- **无头 AI 引擎与 MCP Server（`u3la-ai/`）**：纯 C11 无头采集/离线分析/132 协议解码引擎 `u3la-engine` + 标准 Python MCP Server `u3la-mcp`（含高清晰度波形 PNG 渲染器）+ 独立 Windows QPC USB HID 时间对齐扩展（`ai-v0.1.0`）
+- **硬件工程文件**：PCB 制板 Gerber 与嘉立创 EDA 工程
+
+#### 上游与适配硬件参考
 - **源头上游硬件工程（CH32H417QEU6 原版）**：[立创开源硬件平台 - q2h2/project_bszkxrnf](https://oshwhub.com/q2h2/project_bszkxrnf)
-- **本固件适配硬件工程（CH32H417WEU6 硬件版）**：[立创开源硬件平台 - xljxlj/project_zlwgwauv](https://oshwhub.com/xljxlj/project_zlwgwauv)
+- **本仓库适配硬件工程（CH32H417WEU6 硬件版）**：[立创开源硬件平台 - xljxlj/project_zlwgwauv](https://oshwhub.com/xljxlj/project_zlwgwauv)
 
-相比早期 `1v0` 硬件参考工程与上游基线，本仓库完成了以下核心工作：
-- **完整外设与时钟门控适配**：修正了调试串口（`PD1` / `GPIOD`）与示波器模拟前端（`PC2`、`PC3` / `GPIOC`）的时钟使能遗漏，确保串口调试与双通道示波器均真实可用。
-- **v2.0 完整采样率与协议支持**：完整支持 **25 档采样率**（`6.25 MHz` ~ `200 MHz`）及 8/10-bit HSADC 采样模式，兼容上位机 `U3LogicAnalyzer`（PulseView 分支）。
-- **并发安全性与防死锁加固**：修复了高速采集缓冲清零越界、USB 2.0 命令端点寄存器误读、HSADC 双缓冲交接竞态、采样率切换缓冲溢出以及 200 MHz 溢出打印阻塞死锁等问题。
+#### 当前版本矩阵（`v0.5.1`）
+
+| 组件 | 标签 / 版本 | 目录 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **综合发布版本** | `v0.5.1` | 仓库根 | 包含以下全部组件源码与预编译 Release 附件 |
+| **APP 主程序固件** | `fw-app-v0.2.2` | `firmware/CH32H417_Logic_Analyzer_APP/` | 并发安全加固 + USB 3.0 BOS/停机清链热修（合并包 `134,448` B） |
+| **IAP 引导固件** | `fw-iap-v0.2.0` | `firmware/CH32H417_Logic_Analyzer_IAP/` | 首次烧录用引导程序（未改动，已有 `v0.2.0` 无需重刷） |
+| **Windows 图形上位机** | `host-v0.5.1` | `U3LogicAnalyzer_pre0v5/` | 驱动越界/软触发/停机竞态/阈值回读/URB 时序全量修复 |
+| **无头 AI 引擎 & MCP** | `ai-v0.1.0` | `u3la-ai/` | `u3la-engine` 6 大子命令 + `u3la-mcp` 10 工具 + QPC 扩展 |
 
 ---
 
-### 2. MCU 工程编译与固件烧录流程（保姆级指南）
+### 2. 快速上手：固件烧录与上位机安装
 
-逻辑分析仪包含两个 MCU 工程，分别对应 **IAP 引导固件** 和 **APP 主程序固件**，需要分步烧录。首次烧录 IAP 固件需自备 **WCH-LinkE** 调试器。
+> 💡 **懒人直装**：如果你不需要自行编译源码，可直接前往本仓库 **GitHub Releases** 下载最新预编译的 IAP/APP 固件 `.bin`、Windows 图形上位机安装包（`.exe`）或绿色便携包（`.zip`），以及无头 AI 引擎便携包。
 
-#### Step 1：准备开发环境与工程文件
-1. 下载并安装 **MounRiver Studio（MRS）** 集成开发环境（官网：[mounriver.com](http://www.mounriver.com/)）。
-2. 克隆或下载本仓库源码到本地（注意路径中尽量避免过深嵌套）。
+#### Step 1：首次烧录 IAP 引导固件（仅新板需要一次）
+1. 若从源码编译：用 **MounRiver Studio（MRS）**（[mounriver.com](http://www.mounriver.com/)）打开 `firmware/CH32H417_Logic_Analyzer_IAP/CH32H417_IAP.wvsln`，编译生成 `V3F/obj/CH32H417_IAP_V3F.bin`（或直接使用 Release 中的 `CH32H417_IAP_V3F_v0.2.0.bin`）。
+   > 💡 若编译提示 `No rule to make target`，右键工程选择 **Clean** 后重新编译即可。
+2. 在 MRS 顶部菜单打开 **Tools → WCH-LinkUtility**，使用 **WCH-LinkE** 连接板载 SWD 接口（`SWCLK`、`SWDIO`、`GND`），将 IAP 固件下载到起始地址 `0x08000000`。
+   > 💡 **备选 ISP 方式**：也可利用芯片自带的 USB（`PA11`/`PA12`）或串口（`PB6`/`PB7`），通过 **Tools → WCH In-System Programmer** 烧录。
 
-#### Step 2：编译并下载 IAP 引导固件到 MCU
-1. 用 MounRiver Studio 打开 IAP 工程文件：
-   `firmware/CH32H417_Logic_Analyzer_IAP/CH32H417_IAP.wvsln`
-2. 点击工具栏编译按钮，生成 IAP 固件：
-   `firmware/CH32H417_Logic_Analyzer_IAP/V3F/obj/CH32H417_IAP_V3F.bin`
-   > 💡 **提示**：如果编译时提示 `No rule to make target`，在左侧工程名上右键选择 **Clean** 清理后再重新编译即可。
-3. 在 MRS 顶部菜单栏打开 **Tools → WCH-LinkUtility**，使用 **WCH-LinkE** 连接逻辑分析仪板载 SWD 下载接口（`SWCLK`、`SWDIO`、`GND`，首次烧录建议同时连接 `3.3V` 或插上 USB 供电），将 `CH32H417_IAP_V3F.bin` 下载到 CH32H417 中（默认起始地址 `0x08000000`）。
-   > 💡 **备选 ISP 方式**：若没有 WCH-LinkE，也可利用芯片自带的 USB（`PA11`/`PA12`）或串口（`PB6`/`PB7`），通过 MRS 顶部菜单 **Tools → WCH In-System Programmer** 进行烧录（需在板子上飞线引出对应引脚并按住 BOOT 进入下载模式）。
-
-#### Step 3：编译并下载 APP 主程序固件到 MCU
-1. 用 MounRiver Studio 打开 APP 工程文件：
-   `firmware/CH32H417_Logic_Analyzer_APP/CH32H417_Logic_Analyzer.wvsln`
-2. **注意编译顺序**：在左侧工程列表中，**先选中 `V3F` 工程进行编译，再选中 `V5F` 工程进行编译**。编译完成后，**MounRiver 工程自身的构建步骤**会自动将双核镜像合并输出为最终升级文件：
-   `firmware/CH32H417_Logic_Analyzer_APP/V5F/obj/CH32H417_Logic_Analyzer_APP.bin`（固定为 `133,016` 字节 = V3F `10,828` B + `0xFF` 填充至 `0x1A000` + V5F `26,520` B）
-   > 💡 **提示**：同样地，若遇到 `No rule to make target` 报错，分别对 `V3F` 和 `V5F` 右键 **Clean** 后按“先 V3F、后 V5F”的顺序重新编译即可。
-3. 安装并打开 PC 端逻辑分析仪上位机软件 **U3LogicAnalyzer**（`pre0v5` 版本），通过 USB 3.0 数据线将逻辑分析仪连接至电脑。
-4. 点击上位机顶部菜单栏 **帮助 → 固件升级**，选择刚才生成的合并版 APP 固件（`CH32H417_Logic_Analyzer_APP.bin`），点击升级并等待进度条完成。
-
-#### Step 4：完成使用
-APP 固件升级完成后，设备会自动复位并被识别为逻辑分析仪，此时即可正常开始采集使用（后续固件更新只需重复 **Step 3** 通过 USB 一键升级，无需再次拆机连接 WCH-LinkE）。
+#### Step 2：安装上位机并升级 APP 主程序固件
+1. 运行 Release 中的 Windows 安装包 `U3LogicAnalyzer-Host-v0.5.1-win64-Setup.exe`，或解压便携包 `U3LogicAnalyzer-Host-v0.5.1-win64-portable.zip` 后双击 `run.bat` 启动 **LogicAnalyzer**。
+2. 用 USB 3.0 数据线将逻辑分析仪连接至电脑。
+3. 在上位机顶部菜单栏点击 **帮助 → 固件升级**，选择合并版 APP 固件（Release 中的 `CH32H417_Logic_Analyzer_APP_v0.2.2.bin`，或由 MRS 按“**先编译 `V3F`、再编译 `V5F`**”自动合并生成的 `V5F/obj/CH32H417_Logic_Analyzer_APP.bin`，`134,448` 字节），等待进度条完成。
+4. 升级完成后设备自动复位即可投入使用（后续升级 APP 只需重复本步，无需再次连接 WCH-LinkE）。
 
 <details>
-<summary><b>进阶选项：命令行一键编译（适合自动化构建）</b></summary>
+<summary><b>进阶选项：固件命令行编译与双核手动合并说明</b></summary>
 
-本仓库内置了 `tools/fix_mrs_paths.py` 脚本，可将 MRS 生成的绝对路径转为跨机器相对路径，支持在 PowerShell 中直接调用 `mingw32-make` 编译：
+本仓库内置 `tools/fix_mrs_paths.py`，可将 MRS 生成的绝对路径转为相对路径，支持在 PowerShell 中调用 `mingw32-make` 编译：
 
 ```powershell
 # 1. 标准化构建路径
@@ -65,34 +63,36 @@ mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj clean
 mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj -B all
 ```
 
-> ⚠️ **命令行构建不产出合并升级包**：`mingw32-make` 只会生成
-> `V3F/obj/CH32H417_Logic_Analyzer_V3F.bin`（`10,828` B）与
-> `V5F/obj/CH32H417_Logic_Analyzer_V5F.bin`（`26,520` B）。
-> 双核合并是 **MounRiver 工程自身的构建步骤**（见 `V5F/CH32H417_Logic_Analyzer_V5F.wvproj`
-> 中的 `target_path`，指向 `obj/CH32H417_Logic_Analyzer_APP.bin`），并不在 `obj/makefile` 里，
-> 因此命令行不会刷新该文件。
->
-> 若要用命令行出升级包，需自行拼接：`V3F.bin` 置于偏移 `0x00000`，以 `0xFF` 填充至 `0x1A000`，
-> 再接 `V5F.bin`，结果固定为 `133,016` 字节；或直接用 MRS 图形界面执行一次 Build 生成。
+> ⚠️ **合并规则**：双核合并是 MounRiver 工程自身的构建步骤（见 `V5F/CH32H417_Logic_Analyzer_V5F.wvproj`）。若命令行手动拼接，需将 `V3F.bin`（`10,828` B）置于偏移 `0x00000`，以 `0xFF` 填充至 `0x1A000`（`106,496` B），再接 `V5F.bin`（`27,952` B），合并后为 `134,448` 字节。
 </details>
 
 ---
 
-### 3. 硬件引脚与外设映射（CH32H417WEU6 / QFN68）
+### 3. 无头 AI 引擎与 MCP Server（`u3la-ai`）
 
-#### 3.1 系统外设对照表
+面向自动化测试与 AI Agent（Claude Desktop / Cursor / Windsurf / WorkBuddy 等），仓库新增完全与 GUI 解耦的 `u3la-ai/` 三层架构（详见 [u3la-ai/README.md](u3la-ai/README.md)）：
+
+1. **Layer 1 — 纯 C11 无头引擎（`u3la-engine.exe`）**：直接链接 `libsigrok`、`libsigrokdecode`（132 个协议解码器）与 `libzip`，提供 `info` / `capture` / `discover` / `measure` / `decode` / `slice` 六大子命令，严格 `stdout` UTF-8 JSON 输出。
+2. **Layer 2 — Python MCP Server（`u3la-ai/mcp/`）**：封装全部 10 个标准 MCP 工具（`la_info`、`la_capture`、`la_register_capture`、`la_list_captures`、`la_set_aliases`、`la_discover`、`la_measure`、`la_decode`、`la_slice`、`la_render_png`），内置 `.sr` 会话 LRU 缓存、双向引脚语义别名（如 `D0 <-> TP_SCL`）与基于 `Pillow` 的高清晰度暗色波形 PNG 渲染器（支持叠解码事务条）。
+3. **独立扩展位（`u3la-ai/extensions/usbhid-sniffer/`）**：基于 Windows `QueryPerformanceCounter`（QPC）单调时钟锚点，实现板级总线波形与外部 USB HID 报告的微秒级端到端延迟对齐。
+
+---
+
+### 4. 硬件引脚与外设映射（CH32H417WEU6 / QFN68）
+
+#### 4.1 系统外设对照表
 
 | 功能模块 | 上游基线（QEU6） | 本板硬件（WEU6） | 寄存器 / 宏配置 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
 | **主控芯片** | CH32H417QEU6 (QFN88) | **CH32H417WEU6 (QFN68)** | RISC-V V3F + V5F 双核 | 400 MHz 系统主频 |
-| **逻辑电平阈值 DAC** | `PA4` (`DAC_Channel_1`) | **`PA5` (`DAC_Channel_2`)** | `DAC_SetChannel2Data` | 对应 `VIOH_SET`，支持可调比较阈值 |
+| **逻辑电平阈值 DAC** | `PA4` (`DAC_Channel_1`) | **`PA5` (`DAC_Channel_2`)** | `DAC_SetChannel2Data` | 对应 `VIOH_SET`，支持 `1.16~3.32 V` 调节与实测回读 |
 | **双通道示波器 HSADC** | `PF0` / `PF1` | **`PC2` / `PC3`** | `HSADC_Channel_2/3` (`GPIOC`) | 同步开启 `RCC_HB2Periph_GPIOC` 时钟 |
 | **状态指示灯 LED** | `PB3` / `PB4` | **`PB0` / `PB1`** | `USB_RUN` (`PB0`) / `USB_LINK` (`PB1`) | 推挽输出指示运行与传输状态 |
 | **APP 调试串口** | `UART1` (`PA9`) | **`UART6` (`PD1`, AF8)** | `DEBUG_UART6` (`GPIOD`, `921600 bps`) | 同步开启 `RCC_HB2Periph_GPIOD` 时钟 |
 | **UHSIF 采样时钟** | `PC0` | **`PC0` (Pin 15)** | `DEF_UHSIF_CLKREMAP1` | 内部时钟源，无需外部飞线 |
 | **UHSIF 16 路数据总线** | `PORT16` ~ `PORT31` | **`PORT16` ~ `PORT31`** | **`DEF_UHSIF_PINREMAP2`** | 与上游保持一致，符合手册表 9-33 (`1x`) |
 
-#### 3.2 16 通道逻辑分析仪引脚定义（`D0` ~ `D15`）
+#### 4.2 16 通道逻辑分析仪引脚定义（`D0` ~ `D15`）
 
 | 通道 | MCU 引脚 | QFN68 脚号 | 通道 | MCU 引脚 | QFN68 脚号 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -107,22 +107,24 @@ mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj -B all
 
 ---
 
-### 4. 核心稳定性与并发修复
+### 5. 核心稳定性与并发修复
 
-1. **修复 `usb_uhsif_reclen_buf` 越界清零与可见性缺失**：将长度为 255 的 `uint16_t` 数组声明为 `volatile`，并将 `memset` 清零长度由 `255` 字节修正为 `sizeof(usb_uhsif_reclen_buf)`（`510` 字节），消除高半区残留长度引发的错包风险。
-2. **修复 USB 2.0 端点控制寄存器误读**：修正 `CMD_SET_START` 等命令响应中误读 `UEP2_TX_CTRL` 来配置 `UEP1_TX_CTRL` 的问题，确保 USB 2.0 高速模式下命令通道与数据通道互不干扰。
-3. **重构 HSADC 双缓冲显式队列**：废弃易在丢帧后失步的奇偶计数推算，改用双槽显式环形队列（`adc_buf_queue[2]` + 独立读写游标与溢出保护），杜绝 DMA 写入与 USB 上传访问同一缓冲区的画面撕裂。
-4. **修复 200 MHz 硬件溢出阻塞死锁**：恢复向主机上报 `CMD_LOGIC_OVER` 提示弹窗，并将 `DBG_PRINT("logic_over\n")` 限制为**每次采集会话仅打印一次**，避免 921600 波特率串口阻塞主循环导致无法恢复的死锁。
-5. **切换采样率安全启停与断线状态复位**：在 `Set_Logic_Para_Fun()` 修改 PLL 分频前先暂停 `UHSIF` 采集引擎；新增 `LOGIC_Upload_State_Reset()`，在 USB 拔插或速率切换时自动清空环形缓冲与状态标志。
+#### 固件层（`fw-app-v0.2.2`）
+1. **修复 USB 3.0 BOS 描述符冲突与空闲态清链卡顿**：移除 `MyBOSDesc` 中虚假的 10 Gbps `SuperSpeedPlus` 能力声明并将 U1/U2 退出延迟置 0；在 `CMD_SET_STOP` 与 `HSADC_Function_Stop` 中增加 `usb_trans_flag == ENABLE` 守卫，彻底消除与其他高速 USB 外设（如 8kHz 手柄）共存点击开始采集时可能触发的 Windows 整机卡顿。
+2. **EP1 非阻塞 2 槽发送队列与并发加固**：防止 `CMD_LOGIC_OVER`（`0xBD`）与常规命令响应互相覆写；改用槽索引直算 UHSIF DMA 地址并显式兜底 `UHSIF_IRQn`；修复 `LOGIC_Upload_State_Reset()` 误清 `endp1_down` 死锁与停机误复位 USB 3.0 SeqNum 问题。
+3. **缓冲清零、USB 2.0 端点与 HSADC 显式双队列**：修正 `usb_uhsif_reclen_buf` `volatile` 与 `sizeof` 清零长度、USB 2.0 `UEP1_TX_CTRL` 误读、HSADC 显式 2 槽队列及 200 MHz 溢出打印限流防死锁。
+
+#### 上位机与驱动层（`host-v0.5.1`）
+1. **采集启动 URB 竞态与多线程停机修复**：调整 `ch32h417_acquisition_start()` 为先停机并下发采样参数、再开启单管道 `CH375SetBufUploadEx` 缓冲上传、最后发送启动命令（失败自动释放缓冲）；修复多线程停机竞态、软触发样本对齐偏移与驱动内存越界。
+2. **真实阈值 DAC 回读与通道数类型兼容**：默认阈值码值对齐 WEU6 上电初值 `34`（约 `3.32 V`），读取 `SR_CONF_THRESHOLD_VALUE_1` 时主动下发 `0xA5` 回读硬件真实 DAC 码值；`SR_CONF_NUM_LOGIC_CHANNELS` 同时兼容标准 `int32` 与 `PulseView` `uint64`。
 
 ---
 
-### 5. 实测性能与已知限制
+### 6. 实测性能与已知限制
 
 - **USB 3.0 Gen1 物理带宽边界**：
   - 在 **16 通道 @ 200 MHz** 满速采样下，原始数据流高达 `200 MSa/s × 2 Bytes = 400 MB/s`，已触及 USB 3.0 Gen1（5 Gbps 经 8b/10b 编码）的持续有效吞吐物理上限。
-  - 当连续采集超过 1~2 秒且 PC 端 xHCI 驱动出现微秒级调度抖动时，片内 256 KB 环形缓冲写满并触发上位机「采集期间发生硬件溢出」提示属正常物理限制。点击确定并停止采集后可直接重新开始，无死锁现象。
-  - **推荐采样配置**：16 通道长时间连续无丢点采集建议使用 **≤ 162.5 MHz**（`325 MB/s`）；如需使用 **200 MHz** 满速采样，请在上位机切换至 **8 通道**模式（`200 MB/s`）。
+  - **推荐采样配置**：16 通道长时间连续无丢点采集建议使用 **≤ 162.5 MHz**（`325 MB/s`）；如需使用 **200 MHz** 满速采样，请切换至 **8 通道**模式（`200 MB/s`）。
 - **采样时钟引脚**：本板 `PC0`（Pin 15）使用内部时钟源，外部排针未引出 `P_CLK` 网络。
 
 ---
@@ -131,32 +133,27 @@ mingw32-make -C firmware/CH32H417_Logic_Analyzer_APP/V5F/obj -B all
 
 ### 1. Overview & Hardware References
 
-**U3LogicAnalyzer-WEU6** is an open-source firmware port and stability-hardened distribution (including firmware source, PCB Gerbers, and EasyEDA project files) for the **CH32H417WEU6 (QFN68)** USB 3.0 Logic Analyzer & Oscilloscope hardware, based on the upstream **Q2H2 CH32H417 v2.0** codebase.
+**U3LogicAnalyzer-WEU6** is a full-stack open-source distribution for the **CH32H417WEU6 (QFN68)** USB 3.0 Logic Analyzer & Dual-Channel Oscilloscope (based on upstream **Q2H2 CH32H417 v2.0**), covering:
 
-- **Original Upstream Hardware Project (CH32H417QEU6)**: [OSHWHub - q2h2/project_bszkxrnf](https://oshwhub.com/q2h2/project_bszkxrnf)
-- **Target Hardware Project Adapted by This Firmware (CH32H417WEU6)**: [OSHWHub - xljxlj/project_zlwgwauv](https://oshwhub.com/xljxlj/project_zlwgwauv)
+- **Dual-Core MCU Firmware (`firmware/`)**: IAP bootloader (`fw-iap-v0.2.0`) and concurrency-hardened APP firmware (`fw-app-v0.2.2`).
+- **Windows Host Software (`U3LogicAnalyzer_pre0v5/`)**: Hardened `libsigrok` + `libsigrokdecode` + `PulseView` build (`host-v0.5.1`, distributed as both NSIS `.exe` installer and portable `.zip`).
+- **Headless AI Engine & MCP Server (`u3la-ai/`)**: Pure C11 CLI engine `u3la-engine` (6 JSON subcommands + 132 protocol decoders) + Python MCP Server `u3la-mcp` (10 tools, LRU `.sr` cache, pin aliases, Pillow PNG waveform renderer) + decoupled Windows QPC USB HID alignment extension (`ai-v0.1.0`).
+- **Hardware Design Files**: PCB Gerbers and EasyEDA project files.
+
+- **Original Upstream Hardware (CH32H417QEU6)**: [OSHWHub - q2h2/project_bszkxrnf](https://oshwhub.com/q2h2/project_bszkxrnf)
+- **Target Hardware Adapted Here (CH32H417WEU6)**: [OSHWHub - xljxlj/project_zlwgwauv](https://oshwhub.com/xljxlj/project_zlwgwauv)
 
 ---
 
-### 2. MCU Build & Firmware Flashing Guide
+### 2. Quick Start: Flashing & Installation
 
-The logic analyzer consists of two MCU projects (**IAP bootloader** and **APP main firmware**). A **WCH-LinkE** debugger is required for initial IAP flashing.
+> 💡 Prebuilt binaries (IAP/APP `.bin`, Windows `.exe` installer & portable `.zip`, and headless `u3la-ai` bundle) are available directly on **GitHub Releases**.
 
-#### Step 1: Install Toolchain
-- Download and install **MounRiver Studio (MRS)** from [mounriver.com](http://www.mounriver.com/).
-
-#### Step 2: Build & Flash IAP Firmware
-1. Open `firmware/CH32H417_Logic_Analyzer_IAP/CH32H417_IAP.wvsln` in MounRiver Studio and build it to generate `V3F/obj/CH32H417_IAP_V3F.bin`. *(If you encounter `No rule to make target`, right-click the project, select **Clean**, and rebuild.)*
-2. Open **Tools → WCH-LinkUtility** in MRS, connect your **WCH-LinkE** to the board's SWD header (`SWCLK`, `SWDIO`, `GND`), and flash `CH32H417_IAP_V3F.bin` to `0x08000000`.
-   > *(Optional ISP method: USB `PA11`/`PA12` or UART `PB6`/`PB7` via **Tools → WCH In-System Programmer** if wired out.)*
-
-#### Step 3: Build & Upgrade APP Firmware via USB
-1. Open `firmware/CH32H417_Logic_Analyzer_APP/CH32H417_Logic_Analyzer.wvsln` in MounRiver Studio.
-2. **Build `V3F` first, then build `V5F`**. The MounRiver project's own build step then merges both cores into `V5F/obj/CH32H417_Logic_Analyzer_APP.bin` (`133,016` bytes). Note that `mingw32-make` alone does **not** produce this merged image — it only emits `V3F.bin` (`10,828` B) and `V5F.bin` (`26,520` B); see the collapsed CLI section in the Chinese part for the manual concatenation recipe.
-3. Install and launch the **U3LogicAnalyzer** (`pre0v5`) host software, connect the board over USB 3.0, go to **Help → Firmware Upgrade**, and select `CH32H417_Logic_Analyzer_APP.bin`.
-
-#### Step 4: Ready to Use
-Once the USB upgrade completes, the device resets automatically and is ready for capture. Future firmware updates only require **Step 3**.
+1. **Initial IAP Flash (once per new board)**: Flash `CH32H417_IAP_V3F_v0.2.0.bin` to `0x08000000` via **WCH-LinkE** (`SWCLK`/`SWDIO`/`GND`) using MounRiver Studio **Tools → WCH-LinkUtility** (or build from `firmware/CH32H417_Logic_Analyzer_IAP/CH32H417_IAP.wvsln`).
+2. **Install Host & Upgrade APP via USB**:
+   - Run `U3LogicAnalyzer-Host-v0.5.1-win64-Setup.exe` (or extract `U3LogicAnalyzer-Host-v0.5.1-win64-portable.zip` and launch `run.bat`).
+   - Connect the board over USB 3.0, open **Help → Firmware Upgrade**, and select `CH32H417_Logic_Analyzer_APP_v0.2.2.bin` (`134,448` bytes; if building from source in MRS, build `V3F` first and then `V5F`).
+3. **Headless AI / MCP Usage**: See [u3la-ai/README.md](u3la-ai/README.md) for CLI contracts and ready-to-paste `mcpServers` JSON configuration.
 
 ---
 
@@ -165,7 +162,7 @@ Once the USB upgrade completes, the device resets automatically and is ready for
 | Peripheral | Upstream (QEU6) | Target Board (WEU6) | Firmware Configuration | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **MCU** | CH32H417QEU6 (QFN88) | **CH32H417WEU6 (QFN68)** | Dual-core RISC-V (V3F + V5F) | 400 MHz system clock |
-| **Threshold DAC** | `PA4` (`DAC_Channel_1`) | **`PA5` (`DAC_Channel_2`)** | `DAC_SetChannel2Data` | Programmable logic threshold (`VIOH_SET`) |
+| **Threshold DAC** | `PA4` (`DAC_Channel_1`) | **`PA5` (`DAC_Channel_2`)** | `DAC_SetChannel2Data` | Programmable `1.16–3.32 V` threshold with live readback |
 | **Dual-Ch HSADC** | `PF0` / `PF1` | **`PC2` / `PC3`** | `HSADC_Channel_2/3` (`GPIOC`) | Enabled `RCC_HB2Periph_GPIOC` clock |
 | **Status LEDs** | `PB3` / `PB4` | **`PB0` / `PB1`** | `USB_RUN` (`PB0`) / `USB_LINK` (`PB1`) | Push-pull status indicators |
 | **Debug UART** | `UART1` (`PA9`) | **`UART6` (`PD1`, AF8)** | `DEBUG_UART6` (`GPIOD`, `921600 bps`) | Enabled `RCC_HB2Periph_GPIOD` clock |
@@ -189,11 +186,8 @@ Once the USB upgrade completes, the device resets automatically and is ready for
 
 ### 4. Key Stability & Concurrency Fixes
 
-1. **`usb_uhsif_reclen_buf` Visibility & Full Zeroing**: Marked `usb_uhsif_reclen_buf[255]` as `volatile` and fixed `memset` length from `255` bytes to `sizeof(usb_uhsif_reclen_buf)` (`510` bytes).
-2. **USB 2.0 Endpoint Control Register Fix**: Fixed `CMD_SET_START` acknowledgment logic reading `UEP2_TX_CTRL` instead of `UEP1_TX_CTRL` in High-Speed mode.
-3. **Explicit HSADC Dual-Buffer Queue**: Replaced parity-based buffer toggling with an explicit 2-slot ring queue (`adc_buf_queue[2]`) with read/write cursors and overflow counters.
-4. **200 MHz Overflow Deadlock Prevention**: Restored `CMD_LOGIC_OVER` host notifications and rate-limited `DBG_PRINT("logic_over\n")` to **once per capture session**.
-5. **Safe Sample-Rate Switching & Disconnect Reset**: Halts `UHSIF` before reconfiguring PLL dividers in `Set_Logic_Para_Fun()`, and resets ring buffers via `LOGIC_Upload_State_Reset()` upon USB disconnect/re-enumeration.
+- **Firmware (`fw-app-v0.2.2`)**: Fixed fake 10 Gbps SuperSpeedPlus BOS descriptor & U1/U2 latency mismatch and guarded idle-state EP2/EP3 DMA chain clears to eliminate Windows host freeze when coexisting with high-rate USB peripherals; added 2-slot non-blocking EP1 TX queue, safe UHSIF DMA addressing, volatile buffer zeroing, HSADC 2-slot explicit queue, and rate-limited overflow reporting.
+- **Host & Driver (`host-v0.5.1`)**: Fixed `ch32h417_acquisition_start()` URB arming order race, multi-threaded stop races, software trigger alignment, memory bounds, live `0xA5` DAC threshold readback, and dual `int32`/`uint64` compatibility for `SR_CONF_NUM_LOGIC_CHANNELS`.
 
 ---
 
