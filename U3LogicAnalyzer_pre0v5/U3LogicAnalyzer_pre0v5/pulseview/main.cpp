@@ -38,6 +38,7 @@
 
 #include <QCheckBox>
 #include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -361,6 +362,24 @@ int main(int argc, char *argv[])
 	do {
 
 #ifdef ENABLE_DECODE
+#ifdef _WIN32
+		// Auto-bootstrap portable Python & decoders relative to the executable
+		// so direct .exe launch or UAC-elevated launch (which drops cmd.exe env)
+		// works without requiring run.bat.
+		{
+			const QString app_dir = QCoreApplication::applicationDirPath();
+			if (qEnvironmentVariableIsEmpty("PYTHONHOME")) {
+				const QString py_home = QDir::toNativeSeparators(app_dir + "/python-portable");
+				if (QDir(py_home).exists())
+					_wputenv_s(L"PYTHONHOME", reinterpret_cast<const wchar_t *>(py_home.utf16()));
+			}
+			if (qEnvironmentVariableIsEmpty("SIGROKDECODE_DIR")) {
+				const QString dec_dir = QDir::toNativeSeparators(app_dir + "/decoders");
+				if (QDir(dec_dir).exists())
+					_wputenv_s(L"SIGROKDECODE_DIR", reinterpret_cast<const wchar_t *>(dec_dir.utf16()));
+			}
+		}
+#endif
 		// Initialise libsigrokdecode
 		if (srd_init(nullptr) != SRD_OK) {
 			qDebug() << "ERROR: libsigrokdecode init failed.";

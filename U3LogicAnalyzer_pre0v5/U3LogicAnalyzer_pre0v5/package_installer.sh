@@ -73,11 +73,13 @@ Section "Install"
 
     File /r "${WIN_DIST_DIR}\\*"
 
+    DeleteRegValue HKCU "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers" "\$INSTDIR\LogicAnalyzer.exe"
+
     CreateDirectory "\$SMPROGRAMS\LogicAnalyzer"
-    CreateShortCut "\$SMPROGRAMS\LogicAnalyzer\LogicAnalyzer.lnk" "\$INSTDIR\run.bat" "" "\$INSTDIR\LogicAnalyzer.exe"
+    CreateShortCut "\$SMPROGRAMS\LogicAnalyzer\LogicAnalyzer.lnk" "\$INSTDIR\LogicAnalyzer.exe" "" "\$INSTDIR\LogicAnalyzer.exe"
     CreateShortCut "\$SMPROGRAMS\LogicAnalyzer\Uninstall.lnk" "\$INSTDIR\uninstall.exe"
 
-    CreateShortCut "\$DESKTOP\LogicAnalyzer.lnk" "\$INSTDIR\run.bat" "" "\$INSTDIR\LogicAnalyzer.exe"
+    CreateShortCut "\$DESKTOP\LogicAnalyzer.lnk" "\$INSTDIR\LogicAnalyzer.exe" "" "\$INSTDIR\LogicAnalyzer.exe"
 
     WriteUninstaller "\$INSTDIR\uninstall.exe"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\LogicAnalyzer" \

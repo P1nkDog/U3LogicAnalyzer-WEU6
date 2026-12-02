@@ -214,23 +214,27 @@ if [ $PACKAGE -eq 1 ]; then
         if [ -d "$PYTHON_SRC/lib-dynload" ]; then
             cp -r "$PYTHON_SRC/lib-dynload" "$DIST_DIR/python-portable/lib/python3.14/"
         fi
-        for dir in asyncio collections concurrent ctypes distutils email encodings \
-                   html http importlib json lib logging multiprocessing \
-                   pydoc_data re sqlite3 unittest urllib wsgi xml xmlrpc \
-                   _collections_abc.py _compat_pickle.py _py_abc.py \
-                   _sitebuiltins.py site.py string.py \
-                   abc.py ast.py base64.py bisect.py calendar.py cgi.py \
-                   codecs.py copy.py copyreg.py csv.py dataclasses.py \
-                   datetime.py decimal.py dis.py enum.py fnmatch.py \
-                   functools.py glob.py hashlib.py heapq.py inspect.py io.py \
-                   keyword.py linecache.py locale.py math.py operator.py \
-                   os.py pathlib.py pickle.py platform.py plistlib.py \
-                   pprint.py queue.py random.py reprlib.py selectors.py \
-                   shutil.py signal.py socket.py sre_compile.py \
-                   sre_constants.py sre_parse.py stat.py string string.py \
-                   struct.py subprocess.py sysconfig.py tempfile.py \
-                   textwrap.py threading.py token.py tokenize.py \
-                   types.py typing.py uuid.py warnings.py weakref.py; do
+        for dir in asyncio collections compression concurrent ctypes distutils email encodings \
+                   html http importlib json lib logging multiprocessing pathlib \
+                   pydoc_data re sqlite3 string sysconfig tomllib unittest urllib \
+                   wsgi xml xmlrpc zipfile zoneinfo \
+                   _collections_abc.py _compat_pickle.py _py_abc.py _pydatetime.py \
+                   _pydecimal.py _pyio.py _pylong.py _py_warnings.py _sitebuiltins.py \
+                   _strptime.py _sysconfigdata__win32_.py _sysconfig_vars__win32_.json \
+                   _threading_local.py _weakrefset.py __future__.py site.py \
+                   abc.py annotationlib.py argparse.py ast.py base64.py bisect.py bz2.py \
+                   calendar.py cgi.py codecs.py configparser.py contextlib.py contextvars.py \
+                   copy.py copyreg.py csv.py dataclasses.py datetime.py decimal.py difflib.py \
+                   dis.py enum.py fnmatch.py fractions.py functools.py genericpath.py getopt.py \
+                   gettext.py glob.py gzip.py hashlib.py heapq.py hmac.py inspect.py io.py \
+                   ipaddress.py keyword.py linecache.py locale.py lzma.py math.py mimetypes.py \
+                   ntpath.py numbers.py opcode.py operator.py os.py pickle.py pkgutil.py \
+                   platform.py plistlib.py posixpath.py pprint.py queue.py random.py reprlib.py \
+                   runpy.py secrets.py selectors.py shlex.py shutil.py signal.py socket.py \
+                   sre_compile.py sre_constants.py sre_parse.py ssl.py stat.py statistics.py \
+                   stringprep.py struct.py subprocess.py tarfile.py tempfile.py textwrap.py \
+                   threading.py token.py tokenize.py traceback.py types.py typing.py uuid.py \
+                   warnings.py weakref.py zipimport.py; do
             cp -r "$PYTHON_SRC/$dir" "$DIST_DIR/python-portable/lib/python3.14/" 2>/dev/null || true
         done
         echo "    $(find "$DIST_DIR/python-portable" -type f | wc -l) files"
