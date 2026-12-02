@@ -4,11 +4,30 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+
+_RATE_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgG]?)(?:[hH][zZ])?\s*$")
+
+
+def _parse_rate_hz(rate: str | int | float | None) -> float | None:
+    if rate is None:
+        return None
+    if isinstance(rate, (int, float)):
+        return float(rate) if rate > 0 else None
+    m = _RATE_RE.match(str(rate))
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).lower()
+    mult = {"": 1.0, "k": 1e3, "m": 1e6, "g": 1e9}[unit]
+    hz = val * mult
+    return hz if hz > 0 else None
 
 
 class EngineClient:
@@ -145,6 +164,7 @@ class EngineClient:
         duration_ms: float | None = 100.0,
         samples: int | None = None,
         channels: int = 16,
+        keep_channels: str | None = None,
         threshold_v: float | None = None,
         trigger: str | None = None,
         pretrigger_pct: int = 10,
@@ -172,6 +192,8 @@ class EngineClient:
 
         if mode == "logic":
             args.extend(["--channels", str(int(channels))])
+            if keep_channels:
+                args.extend(["--keep-channels", keep_channels])
             if threshold_v is not None:
                 args.extend(["--threshold-v", f"{float(threshold_v):.4f}"])
             if trigger:
@@ -185,8 +207,19 @@ class EngineClient:
         if timeout_ms is not None:
             args.extend(["--timeout-ms", str(int(timeout_ms))])
 
-        # Allow generous subprocess timeout beyond hardware trigger/capture timeout
-        run_timeout = max(self._timeout_s, (timeout_ms / 1000.0) + ((duration_ms or 0.0) / 1000.0) + 30.0)
+        # Allow generous subprocess timeout beyond trigger wait + estimated capture duration
+        est_capture_s = 0.0
+        if samples is not None:
+            rate_hz = _parse_rate_hz(samplerate)
+            if rate_hz:
+                est_capture_s = float(samples) / rate_hz
+        elif duration_ms is not None:
+            est_capture_s = float(duration_ms) / 1000.0
+
+        run_timeout = max(
+            self._timeout_s,
+            ((timeout_ms or 0) / 1000.0) + est_capture_s + 60.0,
+        )
         return self._run(args, timeout_s=run_timeout)
 
     def discover(

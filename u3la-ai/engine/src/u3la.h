@@ -29,8 +29,11 @@
 #define U3LA_WEU6_USB2_MAX_16CH_HZ          20000000ULL
 #define U3LA_WEU6_USB2_MAX_8CH_HZ           40000000ULL
 
-/* Safety upper bound for sample count (500M samples) */
-#define U3LA_MAX_SAMPLES_LIMIT              500000000ULL
+/* Safety upper bound for raw capture data size (4 GiB)
+ *   - 8ch logic / 8-bit ADC  (1 B/sample): up to 4,294,967,296 samples
+ *   - 16ch logic / 10-bit ADC (2 B/sample): up to 2,147,483,648 samples
+ */
+#define U3LA_MAX_RAW_BYTES_LIMIT            (4ULL * 1024ULL * 1024ULL * 1024ULL)
 
 typedef enum {
     U3LA_MODE_LOGIC = 0,

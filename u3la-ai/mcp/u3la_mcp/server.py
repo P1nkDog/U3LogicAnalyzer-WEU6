@@ -49,6 +49,7 @@ def la_capture(
     duration_ms: float | None = 100.0,
     samples: int | None = None,
     channels: int = 16,
+    keep_channels: str | None = None,
     threshold_v: float | None = None,
     trigger: str | None = None,
     pretrigger_pct: int = 10,
@@ -63,6 +64,8 @@ def la_capture(
     cid = _store.next_capture_id()
     out_sr = _store.allocate_managed_sr_path(cid)
 
+    resolved_keep = _store.resolve_channel_list(keep_channels, aliases or {}) if keep_channels else None
+
     res = _engine.capture(
         out_sr,
         mode=mode,
@@ -70,6 +73,7 @@ def la_capture(
         duration_ms=duration_ms,
         samples=samples,
         channels=channels,
+        keep_channels=resolved_keep,
         threshold_v=threshold_v,
         trigger=trigger,
         pretrigger_pct=pretrigger_pct,

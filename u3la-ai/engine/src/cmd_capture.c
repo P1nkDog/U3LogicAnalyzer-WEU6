@@ -46,6 +46,11 @@ typedef struct {
     uint64_t total_logic_samples;
     logic_ch_stat_t ch[U3LA_WEU6_LOGIC_CHANNELS];
 
+    bool has_keep_mask;
+    uint16_t keep_mask;
+    uint8_t *masked_buf;
+    size_t masked_buf_cap;
+
     analog_stat_t analog;
     float *analog_tmp;
     size_t analog_tmp_cap;
@@ -200,10 +205,61 @@ static void datafeed_cb(const struct sr_dev_inst *sdi,
         }
     }
 
+    const struct sr_datafeed_packet *out_packet = packet;
+    struct sr_datafeed_packet masked_pkt;
+    struct sr_datafeed_logic masked_logic;
+
     switch (packet->type) {
-    case SR_DF_LOGIC:
-        process_logic_packet(c, (const struct sr_datafeed_logic *)packet->payload);
+    case SR_DF_LOGIC: {
+        const struct sr_datafeed_logic *logic = (const struct sr_datafeed_logic *)packet->payload;
+        if (c->has_keep_mask && logic && logic->data && logic->unitsize > 0 && logic->length > 0) {
+            if (logic->length > c->masked_buf_cap) {
+                uint8_t *nb = (uint8_t *)realloc(c->masked_buf, logic->length);
+                if (!nb) {
+                    c->output_error = true;
+                    return;
+                }
+                c->masked_buf = nb;
+                c->masked_buf_cap = logic->length;
+            }
+            const uint8_t *src = (const uint8_t *)logic->data;
+            uint8_t *dst = c->masked_buf;
+            const size_t len = logic->length;
+            const size_t unitsize = logic->unitsize;
+            const uint8_t m_lo = (uint8_t)(c->keep_mask & 0xFFU);
+            const uint8_t m_hi = (uint8_t)((c->keep_mask >> 8) & 0xFFU);
+            if (unitsize == 1) {
+                for (size_t i = 0; i < len; i++) {
+                    dst[i] = (uint8_t)(src[i] & m_lo);
+                }
+            } else if (unitsize == 2) {
+                const size_t nsamples = len / 2;
+                for (size_t s = 0; s < nsamples; s++) {
+                    dst[s * 2] = (uint8_t)(src[s * 2] & m_lo);
+                    dst[s * 2 + 1] = (uint8_t)(src[s * 2 + 1] & m_hi);
+                }
+            } else {
+                const size_t nsamples = len / unitsize;
+                for (size_t s = 0; s < nsamples; s++) {
+                    const size_t off = s * unitsize;
+                    dst[off] = (uint8_t)(src[off] & m_lo);
+                    dst[off + 1] = (uint8_t)(src[off + 1] & m_hi);
+                    for (size_t b = 2; b < unitsize; b++) {
+                        dst[off + b] = 0;
+                    }
+                }
+            }
+            masked_logic = *logic;
+            masked_logic.data = c->masked_buf;
+            masked_pkt = *packet;
+            masked_pkt.payload = &masked_logic;
+            out_packet = &masked_pkt;
+            process_logic_packet(c, &masked_logic);
+        } else {
+            process_logic_packet(c, logic);
+        }
         break;
+    }
     case SR_DF_ANALOG:
         process_analog_packet(c, (const struct sr_datafeed_analog *)packet->payload);
         break;
@@ -219,7 +275,7 @@ static void datafeed_cb(const struct sr_dev_inst *sdi,
 
     if (c->srzip_out && !c->output_error) {
         GString *out_buf = NULL;
-        if (sr_output_send(c->srzip_out, packet, &out_buf) != SR_OK) {
+        if (sr_output_send(c->srzip_out, out_packet, &out_buf) != SR_OK) {
             c->output_error = true;
         }
         if (out_buf) {
@@ -321,12 +377,61 @@ static struct sr_trigger *build_trigger(const struct sr_dev_inst *sdi,
     return trig;
 }
 
+static bool parse_keep_channels(const char *spec,
+                                uint8_t enabled_channels,
+                                uint16_t *out_mask,
+                                char *err_msg, size_t err_msg_sz)
+{
+    if (!spec || !spec[0]) {
+        snprintf(err_msg, err_msg_sz, "--keep-channels cannot be empty");
+        return false;
+    }
+
+    uint16_t mask = 0;
+    int count = 0;
+    char **tokens = g_strsplit(spec, ",", -1);
+    for (int i = 0; tokens && tokens[i]; i++) {
+        char *tok = g_strstrip(tokens[i]);
+        if (!tok[0])
+            continue;
+        const char *num_str = tok;
+        if (tok[0] == 'D' || tok[0] == 'd') {
+            num_str = tok + 1;
+        }
+        if (!num_str[0]) {
+            snprintf(err_msg, err_msg_sz, "Invalid channel '%s' in --keep-channels", tok);
+            g_strfreev(tokens);
+            return false;
+        }
+        char *endp = NULL;
+        long idx = strtol(num_str, &endp, 10);
+        if (!endp || *endp != '\0' || idx < 0 || idx >= (long)enabled_channels) {
+            snprintf(err_msg, err_msg_sz,
+                     "Channel '%s' out of range for %u-channel mode (expected D0..D%u)",
+                     tok, (unsigned)enabled_channels, (unsigned)(enabled_channels - 1));
+            g_strfreev(tokens);
+            return false;
+        }
+        mask |= (uint16_t)(1U << (unsigned)idx);
+        count++;
+    }
+    g_strfreev(tokens);
+
+    if (count == 0) {
+        snprintf(err_msg, err_msg_sz, "--keep-channels specified no valid channels");
+        return false;
+    }
+    *out_mask = mask;
+    return true;
+}
+
 int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
 {
     const char *driver_name = U3LA_DRIVER_NAME;
     const char *conn_spec = NULL;
     const char *output_path = NULL;
     const char *trigger_spec = NULL;
+    const char *keep_channels_spec = NULL;
     u3la_mode_t mode = U3LA_MODE_LOGIC;
     uint64_t samplerate = 20000000ULL;
     bool has_samplerate = false;
@@ -353,6 +458,7 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
                     "  --samplerate <hz|20M|162.5M|400k> (default: 20M logic, 10M adc)\n"
                     "  --duration-ms <ms> | --samples <n> (default: 100 ms)\n"
                     "  --channels 8|16 (default: 16)\n"
+                    "  --keep-channels <D0,D1,...> (mask unselected logic channels to 0 before .sr compression)\n"
                     "  --threshold-v <1.16..3.32>\n"
                     "  --trigger <D0:rising|falling|edge|high|low>\n"
                     "  --pretrigger-pct <0..80> (default: 10)\n"
@@ -413,6 +519,8 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
                 return 1;
             }
             channels = (uint8_t)v;
+        } else if (strcmp(argv[i], "--keep-channels") == 0 && i + 1 < argc) {
+            keep_channels_spec = argv[++i];
         } else if (strcmp(argv[i], "--threshold-v") == 0 && i + 1 < argc) {
             char *endp = NULL;
             threshold_v = strtod(argv[++i], &endp);
@@ -482,9 +590,29 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
         u3la_emit_error_json("INVALID_ARG", "Digital --trigger is only supported in --mode logic");
         return 1;
     }
+    if (mode == U3LA_MODE_ADC && keep_channels_spec && keep_channels_spec[0]) {
+        u3la_emit_error_json("INVALID_ARG", "--keep-channels is only supported in --mode logic");
+        return 1;
+    }
     if (mode == U3LA_MODE_ADC && !has_samplerate) {
         samplerate = U3LA_WEU6_ADC_DEFAULT_RATE_HZ;
     }
+
+    bool has_keep_mask = false;
+    uint16_t keep_mask = 0xFFFFU;
+    if (mode == U3LA_MODE_LOGIC && keep_channels_spec && keep_channels_spec[0]) {
+        char kerr[256] = {0};
+        if (!parse_keep_channels(keep_channels_spec, channels, &keep_mask, kerr, sizeof(kerr))) {
+            u3la_emit_error_json("INVALID_ARG", kerr);
+            return 1;
+        }
+        has_keep_mask = true;
+    }
+
+    const uint64_t bytes_per_sample = (mode == U3LA_MODE_LOGIC)
+        ? ((channels <= 8) ? 1ULL : 2ULL)
+        : ((adc_bits <= 8) ? 1ULL : 2ULL);
+    const uint64_t max_samples = U3LA_MAX_RAW_BYTES_LIMIT / bytes_per_sample;
 
     uint64_t limit_samples = 0;
     if (has_samples) {
@@ -492,14 +620,22 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
     } else {
         double calc = ceil((double)samplerate * duration_ms / 1000.0);
         if (calc < 1.0) calc = 1.0;
-        if (calc > (double)U3LA_MAX_SAMPLES_LIMIT) {
-            u3la_emit_error_json("INVALID_ARG", "Requested sample count exceeds safety limit (500000000)");
+        if (calc > (double)max_samples) {
+            char lmsg[256];
+            snprintf(lmsg, sizeof(lmsg),
+                     "Requested capture exceeds 4 GiB raw data safety limit (max %" PRIu64 " samples at %" PRIu64 " B/sample)",
+                     max_samples, bytes_per_sample);
+            u3la_emit_error_json("INVALID_ARG", lmsg);
             return 1;
         }
         limit_samples = (uint64_t)calc;
     }
-    if (limit_samples > U3LA_MAX_SAMPLES_LIMIT) {
-        u3la_emit_error_json("INVALID_ARG", "Requested sample count exceeds safety limit (500000000)");
+    if (limit_samples > max_samples) {
+        char lmsg[256];
+        snprintf(lmsg, sizeof(lmsg),
+                 "Requested capture exceeds 4 GiB raw data safety limit (max %" PRIu64 " samples at %" PRIu64 " B/sample)",
+                 max_samples, bytes_per_sample);
+        u3la_emit_error_json("INVALID_ARG", lmsg);
         return 1;
     }
 
@@ -692,6 +828,8 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
     cctx.num_logic_channels = active_logic_channels;
     cctx.samplerate = samplerate;
     cctx.srzip_out = srzip_out;
+    cctx.has_keep_mask = has_keep_mask;
+    cctx.keep_mask = keep_mask;
 
     sr_session_datafeed_callback_add(session, datafeed_cb, &cctx);
 
@@ -705,6 +843,7 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
         sr_output_free(srzip_out);
         sr_session_destroy(session);
         sr_dev_close(sdi);
+        free(cctx.masked_buf);
         free(cctx.analog_tmp);
         u3la_emit_error_json("CAPTURE_ERROR", "sr_session_start failed");
         return 1;
@@ -737,6 +876,7 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
     sr_output_free(srzip_out);
     sr_session_destroy(session);
     sr_dev_close(sdi);
+    free(cctx.masked_buf);
     free(cctx.analog_tmp);
 
     bool timed_out = (trigger_spec != NULL && trigger_spec[0] != '\0' && !cctx.triggered);
@@ -779,6 +919,20 @@ int u3la_cmd_capture(struct sr_context *ctx, int argc, char **argv)
 
     if (mode == U3LA_MODE_LOGIC) {
         u3la_json_kv_uint64(&j, "channels", active_logic_channels);
+        if (has_keep_mask) {
+            u3la_json_key(&j, "keep_channels");
+            u3la_json_begin_array(&j);
+            for (int ch = 0; ch < (int)active_logic_channels; ch++) {
+                if (keep_mask & (uint16_t)(1U << ch)) {
+                    char cname[8];
+                    snprintf(cname, sizeof(cname), "D%d", ch);
+                    u3la_json_string(&j, cname);
+                }
+            }
+            u3la_json_end_array(&j);
+        } else {
+            u3la_json_kv_null(&j, "keep_channels");
+        }
         if (is_wch) {
             u3la_json_kv_uint64(&j, "threshold_dac", applied_dac);
             u3la_json_kv_double(&j, "threshold_v", u3la_dac_to_threshold_v(applied_dac));
