@@ -120,7 +120,7 @@ SR_PRIV int ch32h417_receive_response(struct sr_dev_inst *sdi,
 	/* 读取响应。采集结束后端点1中可能残留硬件主动上传的溢出命令
 	 * (0xBD+len+status)，需跳过它继续读取真实响应，并记录溢出标志，
 	 * 供GUI在采集结束后查询提示。 */
-	for (int attempt = 0; attempt < 4; attempt++)
+	for (int attempt = 0; attempt < 16; attempt++)
 	{
 		io_length = PACKET_SIZE_IN;
 
@@ -471,13 +471,22 @@ static void send_stop_command(const struct sr_dev_inst *sdi)
 	int ret = -1;
 	struct dev_context *devc = sdi->priv;
 
-	/* 发送停止命令 */
+	/* 发送停止命令。Fix-3: 若本次采集期间已由 stop_hardware_once() 发过 0xA3
+	 * （hw_stopped==1），此处不再重复下发，保证单轮采集 A3_CNT <= 2。 */
 	if (devc->mode == MODE_LOGIC_ANALYZER)
 	{
-		ret = ch32h417_stop_logic(sdi);
-		if (ret != SR_OK)
+		if (!g_atomic_int_get(&devc->hw_stopped))
 		{
-			sr_warn("Failed to send stop logic command on finish.");
+			ret = ch32h417_stop_logic(sdi);
+			if (ret != SR_OK)
+			{
+				sr_warn("Failed to send stop logic command on finish.");
+			}
+			g_atomic_int_set(&devc->hw_stopped, 1);
+		}
+		else
+		{
+			sr_dbg("Post-finish stop logic skipped (already stopped by stop_hardware_once).");
 		}
 	}
 	else
@@ -519,6 +528,8 @@ SR_PRIV struct dev_context *ch32h417_dev_new(void)
 	struct dev_context *devc;
 
 	devc = g_malloc0(sizeof(struct dev_context));
+	g_mutex_init(&devc->feed_q_mutex);
+	g_cond_init(&devc->feed_q_cond);
 	devc->mode = MODE_LOGIC_ANALYZER;
 	devc->cur_samplerate = ch32h417_logic_samplerates_usb3[0];
 	devc->limit_samples = 0;
@@ -582,6 +593,9 @@ SR_PRIV void ch32h417_dev_clear_priv(void *priv)
 		ch32h417_analog_trigger_free(devc->atrig);
 		devc->atrig = NULL;
 	}
+
+	g_mutex_clear(&devc->feed_q_mutex);
+	g_cond_clear(&devc->feed_q_cond);
 
 	g_free(devc->logic_buffer);
 	devc->logic_buffer = NULL;
@@ -1090,8 +1104,6 @@ struct raw_chunk {
 
 struct feed_context {
 	struct sr_dev_inst *sdi;
-	GMutex q_mutex;
-	GCond q_cond;
 	GQueue queue;
 	size_t queued_bytes;
 	gboolean eof;
@@ -1132,13 +1144,13 @@ static gpointer data_feed_thread(gpointer arg)
 	{
 		struct raw_chunk *chunk = NULL;
 
-		g_mutex_lock(&ctx->q_mutex);
+		g_mutex_lock(&devc->feed_q_mutex);
 		while (g_queue_is_empty(&ctx->queue) && !ctx->eof && !g_atomic_int_get(&devc->acq_aborted))
-			g_cond_wait(&ctx->q_cond, &ctx->q_mutex);
+			g_cond_wait(&devc->feed_q_cond, &devc->feed_q_mutex);
 
 		if (g_atomic_int_get(&devc->acq_aborted))
 		{
-			g_mutex_unlock(&ctx->q_mutex);
+			g_mutex_unlock(&devc->feed_q_mutex);
 			break;
 		}
 		chunk = g_queue_pop_head(&ctx->queue);
@@ -1146,11 +1158,11 @@ static gpointer data_feed_thread(gpointer arg)
 			ctx->queued_bytes -= chunk->len;
 		else if (ctx->eof)
 		{
-			g_mutex_unlock(&ctx->q_mutex);
+			g_mutex_unlock(&devc->feed_q_mutex);
 			break;
 		}
-		g_cond_signal(&ctx->q_cond);
-		g_mutex_unlock(&ctx->q_mutex);
+		g_cond_signal(&devc->feed_q_cond);
+		g_mutex_unlock(&devc->feed_q_mutex);
 
 		if (!chunk)
 			continue;
@@ -1313,6 +1325,12 @@ static gpointer data_feed_thread(gpointer arg)
 		}
 	}
 
+	/* Fix-1: 退出前置 eof 并广播，确保阻塞在“队列满”等待上的读线程被唤醒 */
+	g_mutex_lock(&devc->feed_q_mutex);
+	ctx->eof = TRUE;
+	g_cond_broadcast(&devc->feed_q_cond);
+	g_mutex_unlock(&devc->feed_q_mutex);
+
 	g_free(work_buf);
 	return NULL;
 }
@@ -1343,8 +1361,6 @@ static gpointer data_read_thread(gpointer arg)
 	}
 
 	ctx.sdi = sdi;
-	g_mutex_init(&ctx.q_mutex);
-	g_cond_init(&ctx.q_cond);
 	g_queue_init(&ctx.queue);
 	ctx.queued_bytes = 0;
 	ctx.eof = FALSE;
@@ -1354,8 +1370,6 @@ static gpointer data_read_thread(gpointer arg)
 	{
 		sr_err("Failed to create feed thread");
 		g_free(buffer);
-		g_mutex_clear(&ctx.q_mutex);
-		g_cond_clear(&ctx.q_cond);
 		g_atomic_int_set(&devc->acq_aborted, TRUE);
 		return NULL;
 	}
@@ -1448,34 +1462,32 @@ static gpointer data_read_thread(gpointer arg)
 		chunk->len = length;
 		memcpy(chunk->data, buffer, length);
 
-		g_mutex_lock(&ctx.q_mutex);
+		g_mutex_lock(&devc->feed_q_mutex);
 		while (ctx.queued_bytes >= FEED_QUEUE_MAX_BYTES && !g_atomic_int_get(&devc->acq_aborted))
-			g_cond_wait(&ctx.q_cond, &ctx.q_mutex);
+			g_cond_wait(&devc->feed_q_cond, &devc->feed_q_mutex);
 
 		if (g_atomic_int_get(&devc->acq_aborted))
 		{
-			g_mutex_unlock(&ctx.q_mutex);
+			g_mutex_unlock(&devc->feed_q_mutex);
 			g_free(chunk);
 			break;
 		}
 		g_queue_push_tail(&ctx.queue, chunk);
 		ctx.queued_bytes += length;
-		g_cond_signal(&ctx.q_cond);
-		g_mutex_unlock(&ctx.q_mutex);
+		g_cond_signal(&devc->feed_q_cond);
+		g_mutex_unlock(&devc->feed_q_mutex);
 	}
 
-	g_mutex_lock(&ctx.q_mutex);
+	g_mutex_lock(&devc->feed_q_mutex);
 	ctx.eof = TRUE;
-	g_cond_broadcast(&ctx.q_cond);
-	g_mutex_unlock(&ctx.q_mutex);
+	g_cond_broadcast(&devc->feed_q_cond);
+	g_mutex_unlock(&devc->feed_q_mutex);
 
 	g_thread_join(feed_thread);
 
 	struct raw_chunk *leftover;
 	while ((leftover = g_queue_pop_head(&ctx.queue)) != NULL)
 		g_free(leftover);
-	g_mutex_clear(&ctx.q_mutex);
-	g_cond_clear(&ctx.q_cond);
 
 	g_free(buffer);
 	sr_dbg("Data read thread exiting");
@@ -1500,6 +1512,12 @@ static void finish_acquisition(struct sr_dev_inst *sdi)
 	g_atomic_int_set(&devc->acq_aborted, TRUE);
 	if (devc->device_index >= 0)
 		ch375_abort_endpoint_read(devc->device_index, pipe_num);
+	/* Fix-1: 读线程可能正阻塞在 feed_q_cond（64MB 队列满）而非 USB 读上，
+	 * abort 端点无法唤醒它，必须显式广播一次。锁与条件变量挂在 devc 上，
+	 * 生命周期与设备一致，不存在栈上 UAF。 */
+	g_mutex_lock(&devc->feed_q_mutex);
+	g_cond_broadcast(&devc->feed_q_cond);
+	g_mutex_unlock(&devc->feed_q_mutex);
 
 	/* 3. 等待工作线程彻底退出，确保不再并发访问 CH375 句柄 */
 	if (devc->read_thread)
@@ -1613,6 +1631,31 @@ static size_t ch32h417_adc_buffer_size(const struct dev_context *devc)
 /*
  * 开始采集
  */
+/* Fix-2: 以短超时快速排空 EP1 IN 命令通道，丢弃预停机 0xA3 触发的旧 0xBD 残留。
+ * 最多读 8 次，遇失败/零长度立即退出，总耗时有界（20 ms/次）。 */
+static void ch32h417_drain_ep1(struct dev_context *devc)
+{
+	uint8_t buf[PACKET_SIZE_IN];
+	unsigned long io_length;
+	int i;
+
+	if (devc->device_index < 0)
+		return;
+
+	ch375_set_timeout(devc->device_index, 20, 20);
+	for (i = 0; i < 8; i++)
+	{
+		io_length = PACKET_SIZE_IN;
+		if (!ch375_read_endpoint(devc->device_index, PIPE_CMD, buf, &io_length))
+			break;
+		if (io_length == 0)
+			break;
+		sr_dbg("Pre-start EP1 drain: discarded %lu bytes (byte0=0x%02x)",
+			   io_length, buf[0]);
+	}
+	ch375_set_timeout(devc->device_index, 1000, 1000);
+}
+
 SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 {
 	struct dev_context *devc;
@@ -1626,8 +1669,9 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 	g_atomic_int_set(&devc->acq_aborted, FALSE);
 	g_atomic_int_set(&devc->hw_stopped, 0);
 	devc->num_frames = 0;
-	devc->overflow_occurred = FALSE;
-	devc->overflow_status = 0;
+	/* Fix-2: 溢出状态复位从“一进入本函数”推迟到预停机 0xA3 + set_logic_params
+	 * 完成并排空 EP1 之后（见下方 LOGIC 分支），避免把上一会话残留的 0xBD
+	 * 记到尚未开始采样的本轮头上。 */
 	devc->stats_start_time_us = g_get_monotonic_time();
 	devc->stats_bytes_read = 0;
 	devc->stats_max_pending_bytes = 0;
@@ -1666,6 +1710,14 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			sr_err("Failed to set logic params.");
 			return ret;
 		}
+
+		/* Fix-2: 预停机 0xA3 已让固件按 logic_overflow_count 再生了一枚 0xBD，
+		 * 先把它连同任何残留清掉，再把本会话的溢出状态归零，随后才发 0xA2。 */
+		ch32h417_drain_ep1(devc);
+		g_mutex_lock(&devc->mutex);
+		devc->overflow_occurred = FALSE;
+		devc->overflow_status = 0;
+		g_mutex_unlock(&devc->mutex);
 
 		/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
 		if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))
@@ -1738,6 +1790,14 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 			sr_err("Failed to set ADC channel.");
 			return ret;
 		}
+
+		/* Fix-2(R2): ADC 分支同样在配参完成后、启动前排空 EP1 并加锁清零，
+		 * 与 MODE_LOGIC_ANALYZER 保持一致，避免 ADC 会话继承上一轮 0xBD。 */
+		ch32h417_drain_ep1(devc);
+		g_mutex_lock(&devc->mutex);
+		devc->overflow_occurred = FALSE;
+		devc->overflow_status = 0;
+		g_mutex_unlock(&devc->mutex);
 
 		/* 仅对当前模式对应的单条数据管道重置并启动缓冲上传 (B15) */
 		if (!ch375_set_buf_upload_ex(devc->device_index, 0, pipe_num, upload_size))

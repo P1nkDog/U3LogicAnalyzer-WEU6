@@ -236,6 +236,8 @@ struct dev_context {
 	GThread *read_thread;      /* 读取线程 */
 	GMutex mutex;              /* 互斥锁 */
 	GCond cond;                /* 条件变量 */
+	GMutex feed_q_mutex;       /* Fix-1(R2): 上传队列锁，随 dev_context 生命周期，杜绝栈上 UAF */
+	GCond feed_q_cond;         /* Fix-1(R2): 上传队列条件变量 */
 
 	/* 数据缓冲 */
 	uint8_t *logic_buffer;
