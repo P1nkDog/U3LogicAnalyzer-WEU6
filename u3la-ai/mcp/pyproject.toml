@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "u3la-mcp"
-version = "0.1.0"
+version = "0.1.2"
 description = "MCP Server for CH32H417WEU6 USB 3.0 Logic Analyzer headless engine (u3la-engine)"
 requires-python = ">=3.10"
 dependencies = [

@@ -9,7 +9,7 @@
 #include <glib.h>
 #include <libsigrok/libsigrok.h>
 
-#define U3LA_ENGINE_VERSION "0.2.0"
+#define U3LA_ENGINE_VERSION "0.2.1"
 #define U3LA_DRIVER_NAME "wch-ch32h417"
 
 /* WEU6 hardware physical profile constants */
