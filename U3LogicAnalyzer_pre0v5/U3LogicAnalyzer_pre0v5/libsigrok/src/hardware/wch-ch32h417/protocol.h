@@ -218,6 +218,7 @@ struct dev_context {
 	/* 触发相关 */
 	gboolean trigger_fired;
 	gint acq_aborted;          /* 原子读写 (g_atomic_int_get/set) */
+	gint hw_stopped;           /* 原子标志: 防止多线程重复并发下发停机命令 */
 	struct soft_trigger_logic *stl;
 	struct ch32h417_analog_trigger *atrig;  /* ADC软件电平触发上下文 */
 

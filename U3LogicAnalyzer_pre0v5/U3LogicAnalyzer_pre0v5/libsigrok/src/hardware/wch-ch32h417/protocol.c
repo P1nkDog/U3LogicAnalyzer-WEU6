@@ -1081,7 +1081,243 @@ SR_PRIV int ch32h417_analog_trigger_check(struct sr_dev_inst *sdi,
 	return offset;
 }
 
-/* 数据读取线程 */
+#define FEED_QUEUE_MAX_BYTES (64u * 1024u * 1024u)
+
+struct raw_chunk {
+	size_t len;
+	uint8_t data[];
+};
+
+struct feed_context {
+	struct sr_dev_inst *sdi;
+	GMutex q_mutex;
+	GCond q_cond;
+	GQueue queue;
+	size_t queued_bytes;
+	gboolean eof;
+};
+
+static void stop_hardware_once(struct sr_dev_inst *sdi)
+{
+	struct dev_context *devc = sdi->priv;
+	if (!g_atomic_int_compare_and_exchange(&devc->hw_stopped, 0, 1))
+		return;
+	if (devc->mode == MODE_LOGIC_ANALYZER)
+		ch32h417_stop_logic(sdi);
+	else
+		ch32h417_stop_adc(sdi);
+}
+
+/* 下游数据投递线程：负责对齐、软件触发与同步回调 PulseView，不阻塞 USB 读取 */
+static gpointer data_feed_thread(gpointer arg)
+{
+	struct feed_context *ctx = arg;
+	struct sr_dev_inst *sdi = ctx->sdi;
+	struct dev_context *devc = sdi->priv;
+	unsigned long pipe_num = (devc->mode == MODE_LOGIC_ANALYZER) ? PIPE_LOGIC_DATA : PIPE_ADC_DATA;
+	size_t unitsize;
+	uint8_t *work_buf = NULL;
+	size_t work_cap = 0;
+	unsigned long carry_len = 0;
+	unsigned long length, aligned_len, partial;
+	unsigned int num_samples;
+	int trigger_offset, pre_trigger_samples;
+
+	if (devc->mode == MODE_LOGIC_ANALYZER)
+		unitsize = (devc->num_channels == 16) ? 2 : 1;
+	else
+		unitsize = (devc->adc_width == ADC_WIDTH_10BIT) ? 2 : 1;
+
+	while (1)
+	{
+		struct raw_chunk *chunk = NULL;
+
+		g_mutex_lock(&ctx->q_mutex);
+		while (g_queue_is_empty(&ctx->queue) && !ctx->eof && !g_atomic_int_get(&devc->acq_aborted))
+			g_cond_wait(&ctx->q_cond, &ctx->q_mutex);
+
+		if (g_atomic_int_get(&devc->acq_aborted))
+		{
+			g_mutex_unlock(&ctx->q_mutex);
+			break;
+		}
+		chunk = g_queue_pop_head(&ctx->queue);
+		if (chunk)
+			ctx->queued_bytes -= chunk->len;
+		else if (ctx->eof)
+		{
+			g_mutex_unlock(&ctx->q_mutex);
+			break;
+		}
+		g_cond_signal(&ctx->q_cond);
+		g_mutex_unlock(&ctx->q_mutex);
+
+		if (!chunk)
+			continue;
+
+		if (carry_len + chunk->len > work_cap)
+		{
+			size_t new_cap = carry_len + chunk->len;
+			uint8_t *new_buf = g_try_realloc(work_buf, new_cap);
+			if (!new_buf)
+			{
+				g_free(chunk);
+				sr_err("Failed to grow feed work buffer");
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
+				break;
+			}
+			work_buf = new_buf;
+			work_cap = new_cap;
+		}
+
+		memcpy(work_buf + carry_len, chunk->data, chunk->len);
+		length = carry_len + chunk->len;
+		carry_len = 0;
+		g_free(chunk);
+
+		num_samples = length / unitsize;
+		aligned_len = num_samples * unitsize;
+		partial = length - aligned_len;
+		length = aligned_len;
+
+		if (num_samples == 0)
+		{
+			if (partial)
+			{
+				carry_len = partial;
+				memmove(work_buf, work_buf + aligned_len, partial);
+			}
+			continue;
+		}
+
+		/* 触发处理 */
+		g_mutex_lock(&devc->mutex);
+		if (devc->trigger_fired)
+		{
+			if (!devc->limit_samples || devc->sent_samples < devc->limit_samples)
+			{
+				if (devc->limit_samples &&
+					devc->sent_samples + num_samples > devc->limit_samples)
+					num_samples = devc->limit_samples - devc->sent_samples;
+				devc->send_data_proc(sdi, work_buf,
+									 num_samples * unitsize, unitsize);
+				devc->sent_samples += num_samples;
+			}
+		}
+		else if (devc->atrig)
+		{
+			devc->atrig->unitsize = unitsize;
+			trigger_offset = ch32h417_analog_trigger_check(sdi,
+														   work_buf, length,
+														   &pre_trigger_samples);
+
+			if (trigger_offset > -1)
+			{
+				std_session_send_df_trigger(sdi);
+				devc->trigger_fired = TRUE;
+				devc->sent_samples = pre_trigger_samples;
+
+				num_samples = (length / unitsize) - trigger_offset;
+				if (devc->limit_samples)
+				{
+					if (devc->sent_samples >= devc->limit_samples)
+						num_samples = 0;
+					else if (devc->sent_samples + num_samples > devc->limit_samples)
+						num_samples = devc->limit_samples - devc->sent_samples;
+				}
+
+				if (num_samples > 0)
+				{
+					devc->send_data_proc(sdi,
+										 work_buf + trigger_offset * unitsize,
+										 num_samples * unitsize, unitsize);
+					devc->sent_samples += num_samples;
+				}
+			}
+			else if (trigger_offset < -1)
+			{
+				sr_err("Analog trigger check failed: %d", trigger_offset);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
+			}
+		}
+		else if (devc->stl)
+		{
+			devc->stl->unitsize = unitsize;
+			trigger_offset = soft_trigger_logic_check(devc->stl,
+													  work_buf, length,
+													  &pre_trigger_samples);
+
+			if (trigger_offset > -1)
+			{
+				std_session_send_df_trigger(sdi);
+				devc->trigger_fired = TRUE;
+				devc->sent_samples = pre_trigger_samples;
+
+				num_samples = (length / unitsize) - trigger_offset;
+				if (devc->limit_samples)
+				{
+					if (devc->sent_samples >= devc->limit_samples)
+						num_samples = 0;
+					else if (devc->sent_samples + num_samples > devc->limit_samples)
+						num_samples = devc->limit_samples - devc->sent_samples;
+				}
+
+				if (num_samples > 0)
+				{
+					devc->send_data_proc(sdi,
+										 work_buf + trigger_offset * unitsize,
+										 num_samples * unitsize, unitsize);
+					devc->sent_samples += num_samples;
+				}
+			}
+			else if (trigger_offset < -1)
+			{
+				sr_err("Logic trigger check failed: %d", trigger_offset);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
+			}
+		}
+		g_mutex_unlock(&devc->mutex);
+
+		if (partial)
+		{
+			carry_len = partial;
+			memmove(work_buf, work_buf + aligned_len, partial);
+		}
+
+		if (devc->limit_samples && devc->sent_samples >= devc->limit_samples)
+		{
+			devc->num_frames++;
+			devc->sent_samples = 0;
+
+			if (devc->stl || devc->atrig)
+				devc->trigger_fired = FALSE;
+			if (devc->stl)
+				devc->stl->cur_stage = 0;
+			if (devc->atrig)
+			{
+				devc->atrig->cur_stage = 0;
+				devc->atrig->have_prev = FALSE;
+				devc->atrig->pre_trigger_fill = 0;
+				devc->atrig->pre_trigger_head = devc->atrig->pre_trigger_buffer;
+			}
+
+			if (devc->limit_frames && devc->num_frames >= devc->limit_frames)
+			{
+				stop_hardware_once(sdi);
+				g_atomic_int_set(&devc->acq_aborted, TRUE);
+				if (devc->device_index >= 0)
+					ch375_abort_endpoint_read(devc->device_index, pipe_num);
+				sr_dbg("data_feed_thread EXIT (frame limit)");
+				break;
+			}
+		}
+	}
+
+	g_free(work_buf);
+	return NULL;
+}
+
+/* 数据读取线程（仅负责高速排空 USB 端点并入队，避免被 UI 渲染阻塞） */
 static gpointer data_read_thread(gpointer arg)
 {
 	struct sr_dev_inst *sdi = arg;
@@ -1090,27 +1326,36 @@ static gpointer data_read_thread(gpointer arg)
 	unsigned long transfer_count, total_data_len;
 	unsigned long length;
 	uint8_t *buffer;
-	size_t unitsize;
-	unsigned int num_samples;
-	int trigger_offset, pre_trigger_samples;
 	int no_data_count = 0;
 	const int no_data_timeout_ms = 500; /* 500ms无数据超时 */
-	unsigned long carry_len = 0;		/* 上一轮残留的部分采样字节 */
-	unsigned long aligned_len;			/* 对齐到 unitsize 的整采样字节数 */
-	unsigned long partial;				/* 本轮不足一个采样的尾部字节数 */
 	unsigned long backlog_warn_threshold = ADC_BACKLOG_WARN_START;
+	struct feed_context ctx;
+	GThread *feed_thread = NULL;
 
 	pipe_num = (devc->mode == MODE_LOGIC_ANALYZER) ? PIPE_LOGIC_DATA : PIPE_ADC_DATA;
-
-	if (devc->mode == MODE_LOGIC_ANALYZER)
-		unitsize = (devc->num_channels == 16) ? 2 : 1;
-	else
-		unitsize = (devc->adc_width == ADC_WIDTH_10BIT) ? 2 : 1;
 
 	buffer = g_try_malloc(devc->buffer_size);
 	if (!buffer)
 	{
 		sr_err("Failed to allocate read buffer");
+		g_atomic_int_set(&devc->acq_aborted, TRUE);
+		return NULL;
+	}
+
+	ctx.sdi = sdi;
+	g_mutex_init(&ctx.q_mutex);
+	g_cond_init(&ctx.q_cond);
+	g_queue_init(&ctx.queue);
+	ctx.queued_bytes = 0;
+	ctx.eof = FALSE;
+
+	feed_thread = g_thread_new("ch32h417-feed", data_feed_thread, &ctx);
+	if (!feed_thread)
+	{
+		sr_err("Failed to create feed thread");
+		g_free(buffer);
+		g_mutex_clear(&ctx.q_mutex);
+		g_cond_clear(&ctx.q_cond);
 		g_atomic_int_set(&devc->acq_aborted, TRUE);
 		return NULL;
 	}
@@ -1127,6 +1372,7 @@ static gpointer data_read_thread(gpointer arg)
 			if (elapsed_us >= (gint64)devc->timeout_ms * 1000)
 			{
 				sr_info("Trigger wait timed out after %" PRIu64 " ms", devc->timeout_ms);
+				stop_hardware_once(sdi);
 				g_atomic_int_set(&devc->acq_aborted, TRUE);
 				break;
 			}
@@ -1136,14 +1382,10 @@ static gpointer data_read_thread(gpointer arg)
 		if (!ch375_query_buf_upload_ex(devc->device_index, pipe_num,
 									   &transfer_count, &total_data_len))
 		{
-			/* 查询失败，短暂等待后重试 */
 			g_usleep(1000);
 			continue;
 		}
 
-		/* 积压诊断：total_data_len 为缓冲上传中当前尚未读取的字节数。
-		 * 持续攀升说明主机消费跟不上设备产出，最终会溢出丢采样。
-		 * 从16MB开始按倍数提高告警阈值，避免每256KB刷一条日志。 */
 		if (total_data_len > devc->stats_max_pending_bytes)
 			devc->stats_max_pending_bytes = total_data_len;
 		if (transfer_count > devc->stats_max_packet_count)
@@ -1163,11 +1405,9 @@ static gpointer data_read_thread(gpointer arg)
 
 		if (total_data_len == 0)
 		{
-			/* 没有数据，检查是否设备已停止 */
 			no_data_count++;
 			if (no_data_count >= no_data_timeout_ms)
 			{
-				/* 超时无数据，设备可能已停止采集；仅置退出标志，由 finish_acquisition 统一停机 */
 				sr_info("No data for %d ms, device may have stopped", no_data_timeout_ms);
 				g_atomic_int_set(&devc->acq_aborted, TRUE);
 				sr_dbg("data_read_thread EXIT (timeout)");
@@ -1177,22 +1417,16 @@ static gpointer data_read_thread(gpointer arg)
 			continue;
 		}
 
-		/* 有数据，重置计数器 */
 		no_data_count = 0;
 
-		/* 读取数据，预留空间承接上一轮残留的部分采样字节 (carry) */
-		length = devc->buffer_size - carry_len;
+		length = devc->buffer_size;
 		if (!ch375_read_endpoint(devc->device_index, pipe_num,
-								 buffer + carry_len, &length))
+								 buffer, &length))
 		{
 			sr_warn("Failed to read data from pipe %lu", pipe_num);
 			g_usleep(1000);
 			continue;
 		}
-
-		/* 合并 carry 前缀，恢复连续采样字节流 */
-		length += carry_len;
-		carry_len = 0;
 
 		if (length == 0)
 		{
@@ -1203,162 +1437,45 @@ static gpointer data_read_thread(gpointer arg)
 		devc->stats_bytes_read += length;
 		sr_dbg("Read %lu bytes from pipe %lu", length, pipe_num);
 
-		num_samples = length / unitsize;
-		aligned_len = num_samples * unitsize;
-
-		/* 不足一个采样的尾部字节留到下一轮拼接，避免丢字节导致帧错位。
-		 * 16ch(unitsize=2) 下若一次读取返回奇数字节，直接截断会丢 1 字节，
-		 * 此后所有采样的双字节帧随之错位--滚动模式 16ch 长时间采集后
-		 * 波形错乱的可能成因之一。先保存 partial 并把 length 截断到整采样，
-		 * 再进入触发/发送处理。 */
-		partial = length - aligned_len;
-		length = aligned_len;
-
-		if (num_samples == 0)
+		struct raw_chunk *chunk = g_try_malloc(sizeof(struct raw_chunk) + length);
+		if (!chunk)
 		{
-			/* 仅剩不足一个采样，挪到首部供下一轮拼接 */
-			if (partial)
-			{
-				carry_len = partial;
-				memmove(buffer, buffer + aligned_len, partial);
-			}
-			g_usleep(1000);
-			continue;
+			sr_err("Failed to allocate feed chunk (%lu bytes)", length);
+			stop_hardware_once(sdi);
+			g_atomic_int_set(&devc->acq_aborted, TRUE);
+			break;
 		}
+		chunk->len = length;
+		memcpy(chunk->data, buffer, length);
 
-		/* 触发处理 */
-		g_mutex_lock(&devc->mutex);
-		if (devc->trigger_fired)
+		g_mutex_lock(&ctx.q_mutex);
+		while (ctx.queued_bytes >= FEED_QUEUE_MAX_BYTES && !g_atomic_int_get(&devc->acq_aborted))
+			g_cond_wait(&ctx.q_cond, &ctx.q_mutex);
+
+		if (g_atomic_int_get(&devc->acq_aborted))
 		{
-			/* 触发后发送数据 */
-			if (!devc->limit_samples || devc->sent_samples < devc->limit_samples)
-			{
-				if (devc->limit_samples &&
-					devc->sent_samples + num_samples > devc->limit_samples)
-					num_samples = devc->limit_samples - devc->sent_samples;
-				devc->send_data_proc(sdi, buffer,
-									 num_samples * unitsize, unitsize);
-				devc->sent_samples += num_samples;
-			}
+			g_mutex_unlock(&ctx.q_mutex);
+			g_free(chunk);
+			break;
 		}
-		else if (devc->atrig)
-		{
-			/* ADC软件电平触发检测 */
-			devc->atrig->unitsize = unitsize;
-			trigger_offset = ch32h417_analog_trigger_check(sdi,
-														   buffer, length,
-														   &pre_trigger_samples);
-
-			if (trigger_offset > -1)
-			{
-				/* 预触发数据(含本块前缀)已由 ch32h417_analog_trigger_check 内部发出 */
-				std_session_send_df_trigger(sdi);
-				devc->trigger_fired = TRUE;
-				devc->sent_samples = pre_trigger_samples;
-
-				/* 发送触发后数据 */
-				num_samples = (length / unitsize) - trigger_offset;
-				if (devc->limit_samples)
-				{
-					if (devc->sent_samples >= devc->limit_samples)
-						num_samples = 0;
-					else if (devc->sent_samples + num_samples > devc->limit_samples)
-						num_samples = devc->limit_samples - devc->sent_samples;
-				}
-
-				if (num_samples > 0)
-				{
-					devc->send_data_proc(sdi,
-										 buffer + trigger_offset * unitsize,
-										 num_samples * unitsize, unitsize);
-					devc->sent_samples += num_samples;
-				}
-			}
-			else if (trigger_offset < -1)
-			{
-				sr_err("Analog trigger check failed: %d", trigger_offset);
-				g_atomic_int_set(&devc->acq_aborted, TRUE);
-			}
-		}
-		else if (devc->stl)
-		{
-			/* 检测触发 */
-			devc->stl->unitsize = unitsize;
-			trigger_offset = soft_trigger_logic_check(devc->stl,
-													  buffer, length,
-													  &pre_trigger_samples);
-
-			if (trigger_offset > -1)
-			{
-				/* 预触发数据(含本块前缀)已由 soft_trigger_logic_check 内部发出 */
-				std_session_send_df_trigger(sdi);
-				devc->trigger_fired = TRUE;
-				devc->sent_samples = pre_trigger_samples;
-
-				/* 发送触发后数据 */
-				num_samples = (length / unitsize) - trigger_offset;
-				if (devc->limit_samples)
-				{
-					if (devc->sent_samples >= devc->limit_samples)
-						num_samples = 0;
-					else if (devc->sent_samples + num_samples > devc->limit_samples)
-						num_samples = devc->limit_samples - devc->sent_samples;
-				}
-
-				if (num_samples > 0)
-				{
-					devc->send_data_proc(sdi,
-										 buffer + trigger_offset * unitsize,
-										 num_samples * unitsize, unitsize);
-					devc->sent_samples += num_samples;
-				}
-			}
-			else if (trigger_offset < -1)
-			{
-				sr_err("Logic trigger check failed: %d", trigger_offset);
-				g_atomic_int_set(&devc->acq_aborted, TRUE);
-			}
-		}
-		g_mutex_unlock(&devc->mutex);
-
-		/* 把不足一个采样的尾部字节挪到缓冲区首部，供下一轮拼接 */
-		if (partial)
-		{
-			carry_len = partial;
-			memmove(buffer, buffer + aligned_len, partial);
-		}
-
-		/* 检查采样限制 */
-		if (devc->limit_samples && devc->sent_samples >= devc->limit_samples)
-		{
-			devc->num_frames++;
-			devc->sent_samples = 0;
-
-			/* 仅在配置了触发器时才重置 trigger_fired；无触发器时保持 TRUE，
-			 * 避免多帧/连续采集从第 2 帧起静默丢弃全部数据 (NEW-02)。 */
-			if (devc->stl || devc->atrig)
-				devc->trigger_fired = FALSE;
-
-			if (devc->stl)
-				devc->stl->cur_stage = 0;
-
-			if (devc->atrig)
-			{
-				devc->atrig->cur_stage = 0;
-				devc->atrig->have_prev = FALSE;
-				devc->atrig->pre_trigger_fill = 0;
-				devc->atrig->pre_trigger_head = devc->atrig->pre_trigger_buffer;
-			}
-
-			if (devc->limit_frames && devc->num_frames >= devc->limit_frames)
-			{
-				/* 仅置退出标志，由 finish_acquisition 在线程 join 后统一停机 (B05) */
-				g_atomic_int_set(&devc->acq_aborted, TRUE);
-				sr_dbg("data_read_thread EXIT (frame limit)");
-				break;
-			}
-		}
+		g_queue_push_tail(&ctx.queue, chunk);
+		ctx.queued_bytes += length;
+		g_cond_signal(&ctx.q_cond);
+		g_mutex_unlock(&ctx.q_mutex);
 	}
+
+	g_mutex_lock(&ctx.q_mutex);
+	ctx.eof = TRUE;
+	g_cond_broadcast(&ctx.q_cond);
+	g_mutex_unlock(&ctx.q_mutex);
+
+	g_thread_join(feed_thread);
+
+	struct raw_chunk *leftover;
+	while ((leftover = g_queue_pop_head(&ctx.queue)) != NULL)
+		g_free(leftover);
+	g_mutex_clear(&ctx.q_mutex);
+	g_cond_clear(&ctx.q_cond);
 
 	g_free(buffer);
 	sr_dbg("Data read thread exiting");
@@ -1375,7 +1492,8 @@ static void finish_acquisition(struct sr_dev_inst *sdi)
 	devc = sdi->priv;
 	pipe_num = (devc->mode == MODE_LOGIC_ANALYZER) ? PIPE_LOGIC_DATA : PIPE_ADC_DATA;
 
-	/* 1. 移除定时器回调 */
+	/* 1. 立即发送停机命令并移除定时器回调，避免线程退出/abort 期间硬件继续写满缓冲 */
+	stop_hardware_once(sdi);
 	sr_session_source_remove(sdi->session, -1);
 
 	/* 2. 原子置位停止标志并唤醒可能阻塞的端点读操作 */
@@ -1506,6 +1624,7 @@ SR_PRIV int ch32h417_acquisition_start(const struct sr_dev_inst *sdi)
 	devc = sdi->priv;
 	devc->sent_samples = 0;
 	g_atomic_int_set(&devc->acq_aborted, FALSE);
+	g_atomic_int_set(&devc->hw_stopped, 0);
 	devc->num_frames = 0;
 	devc->overflow_occurred = FALSE;
 	devc->overflow_status = 0;

@@ -34,8 +34,10 @@ U3LogicAnalyzer_pre0v5/**/*.qm
 U3LogicAnalyzer_pre0v5/**/*.file
 U3LogicAnalyzer_pre0v5/**/*.bak
 
-# Local archive for manual backups / rollback copies
+# Local archive & built release artifacts (firmware, installers, portable zips)
 _archive/
+releases/
+**/__pycache__/
 
 # OS & Editor temporary files
 .DS_Store
