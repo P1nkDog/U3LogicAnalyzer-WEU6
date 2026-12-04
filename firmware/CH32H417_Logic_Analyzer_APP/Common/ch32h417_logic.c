@@ -609,7 +609,8 @@ void LOGIC_ADC_CMD_Process(void)
         logic_adc_info.usb_trans_flag = DISABLE;
         logic_adc_info.usb_trans_count = 0;
         USB_LINK_ON();
-        logic_adc_info.usb_ram_over_flag = 0;
+        /* Keep usb_ram_over_flag latched until next CMD_SET_START / CMD_SET_ADC_START,
+         * so preserved logic_overflow_count (for 0xAF) does not re-emit 0xBD on repeated 0xA3. */
         len = 0;
         break;
     case CMD_GET_LOGIC_PARA: /* Get acquisition parameters */
@@ -656,7 +657,8 @@ void LOGIC_ADC_CMD_Process(void)
         len = 0;
         break;
     case CMD_SET_ADC_STOP: /* Stop ADC acquisition (no response; keep overflow stats for 0xAF) */
-        logic_adc_info.usb_ram_over_flag = 0;
+        /* Keep usb_ram_over_flag latched until next CMD_SET_ADC_START / CMD_SET_START,
+         * so preserved adc_overflow_count (for 0xAF) does not re-emit 0xBD on repeated 0xA9. */
         HSADC_Function_Stop();
         logic_adc_info.usb_trans_flag = DISABLE;
         logic_adc_info.usb_trans_count = 0;
