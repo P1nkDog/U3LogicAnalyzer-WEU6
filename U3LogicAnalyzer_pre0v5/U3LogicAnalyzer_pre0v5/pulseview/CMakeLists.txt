@@ -532,8 +532,23 @@ include_directories(
 	${Boost_INCLUDE_DIRS}
 )
 
-# MSYS2 MinGW: hidapi has no pkg-config, add include path directly
-include_directories(D:/msys64/mingw64/include/hidapi)
+# MSYS2 UCRT64: locate hidapi include path via pkg-config, fallback to /ucrt64/include/hidapi
+if(WIN32)
+	execute_process(
+		COMMAND pkg-config --cflags-only-I hidapi
+		OUTPUT_VARIABLE HIDAPI_TOP_FLAGS
+		OUTPUT_STRIP_TRAILING_WHITESPACE
+		RESULT_VARIABLE HIDAPI_TOP_RESULT
+		ERROR_QUIET
+	)
+	if(HIDAPI_TOP_RESULT EQUAL 0 AND HIDAPI_TOP_FLAGS)
+		string(REPLACE "-I" "" HIDAPI_TOP_DIRS "${HIDAPI_TOP_FLAGS}")
+		separate_arguments(HIDAPI_TOP_DIRS)
+		include_directories(${HIDAPI_TOP_DIRS})
+	else()
+		include_directories(/ucrt64/include/hidapi)
+	endif()
+endif()
 
 if(STATIC_PKGDEPS_LIBS)
 	include_directories(${PKGDEPS_STATIC_INCLUDE_DIRS})
@@ -605,7 +620,7 @@ if(WIN32 AND NOT PKGDEPS_INCLUDE_DIRS)
 
 	# hidapi
 	execute_process(
-		COMMAND pkg-config --cflags-only-I hidapi-hidraw hidapi-libusb
+		COMMAND pkg-config --cflags-only-I hidapi
 		OUTPUT_VARIABLE HIDAPI_FLAGS
 		OUTPUT_STRIP_TRAILING_WHITESPACE
 		RESULT_VARIABLE HIDAPI_RESULT
@@ -616,8 +631,8 @@ if(WIN32 AND NOT PKGDEPS_INCLUDE_DIRS)
 		separate_arguments(HIDAPI_DIRS)
 		list(APPEND DEPS_INCLUDE_DIRS ${HIDAPI_DIRS})
 	else()
-		# MSYS2 MinGW: hidapi has no pkg-config, add include path directly
-		list(APPEND DEPS_INCLUDE_DIRS /mingw64/include/hidapi)
+		# MSYS2 UCRT64: fallback include path when pkg-config is unavailable
+		list(APPEND DEPS_INCLUDE_DIRS /ucrt64/include/hidapi)
 	endif()
 
 	include_directories(${DEPS_INCLUDE_DIRS})
@@ -629,7 +644,7 @@ endif()
 #-------------------------------------------------------------------------------
 
 link_directories(${Boost_LIBRARY_DIRS})
-link_directories(/mingw64/lib)
+link_directories(/ucrt64/lib)
 
 set(PULSEVIEW_LINK_LIBS
 	${Boost_LIBRARIES}

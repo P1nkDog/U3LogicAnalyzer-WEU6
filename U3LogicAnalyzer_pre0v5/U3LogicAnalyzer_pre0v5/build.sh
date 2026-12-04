@@ -16,9 +16,16 @@ DIST_DIR="${SCRIPT_DIR}/dist/LogicAnalyzer"
 CLEAN=0
 PACKAGE=0
 
-# Ensure MinGW tools in PATH on MSYS2
+# Ensure UCRT64 tools in PATH on MSYS2
+export MSYSTEM="${MSYSTEM:-UCRT64}"
 if [[ "$OSTYPE" == "msys" ]] || [[ -n "$MSYSTEM" ]]; then
-    export PATH="/mingw64/bin:/usr/bin:$PATH"
+    export PATH="/ucrt64/bin:/ucrt64/qt5-static/bin:/usr/bin:$PATH"
+fi
+
+# Auto-detect Ninja generator
+CMAKE_GEN=""
+if command -v ninja >/dev/null 2>&1; then
+    CMAKE_GEN="-G Ninja"
 fi
 
 for arg in "$@"; do
@@ -61,10 +68,11 @@ echo ""
 echo "===== Step 1/4: libsigrok (CH32H417 + Demo) ====="
 
 mkdir -p libsigrok_build && cd libsigrok_build
-cmake "${SCRIPT_DIR}/libsigrok" \
+cmake $CMAKE_GEN "${SCRIPT_DIR}/libsigrok" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DDISABLE_WERROR=ON $MINGW_EXTRA
+    -DDISABLE_WERROR=ON \
+    -DCMAKE_C_FLAGS="-Wno-error" $MINGW_EXTRA
 cmake --build . -j$(nproc 2>/dev/null || echo 4)
 cmake --install .
 echo "[OK] libsigrok"
@@ -77,7 +85,7 @@ echo "===== Step 2/4: libsigrokcxx ====="
 
 cd "$BUILD_DIR" && mkdir -p libsigrokcxx_build && cd libsigrokcxx_build
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH}"
-cmake "${SCRIPT_DIR}/libsigrok/bindings/cxx" \
+cmake $CMAKE_GEN "${SCRIPT_DIR}/libsigrok/bindings/cxx" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$PREFIX" $MINGW_EXTRA
@@ -93,10 +101,11 @@ echo "===== Step 3/4: libsigrokdecode ====="
 
 cd "$BUILD_DIR" && mkdir -p libsigrokdecode_build && cd libsigrokdecode_build
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH}"
-cmake "${SCRIPT_DIR}/libsigrokdecode" \
+cmake $CMAKE_GEN "${SCRIPT_DIR}/libsigrokdecode" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DDISABLE_WERROR=ON $MINGW_EXTRA
+    -DDISABLE_WERROR=ON \
+    -DCMAKE_C_FLAGS="-Wno-error" $MINGW_EXTRA
 cmake --build . -j$(nproc 2>/dev/null || echo 4)
 cmake --install .
 echo "[OK] libsigrokdecode"
@@ -110,7 +119,7 @@ echo "===== Step 4/4: LogicAnalyzer ====="
 # Generate .qm translation files from .ts sources
 if ls "${SCRIPT_DIR}/pulseview/l10n/"*.ts >/dev/null 2>&1; then
     echo "  Generating translations..."
-    export PATH="/mingw64/qt5-static/bin:$PATH"
+    export PATH="/ucrt64/qt5-static/bin:$PATH"
     for ts in "${SCRIPT_DIR}/pulseview/l10n/"*.ts; do
         [ -f "$ts" ] && lrelease "$ts" -qm "${ts%.ts}.qm" 2>/dev/null || true
     done
@@ -118,10 +127,11 @@ if ls "${SCRIPT_DIR}/pulseview/l10n/"*.ts >/dev/null 2>&1; then
 fi
 
 cd "$BUILD_DIR" && mkdir -p logicanalyzer_build && cd logicanalyzer_build
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH}"
-cmake "${SCRIPT_DIR}/pulseview" \
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:/ucrt64/qt5-static/lib/pkgconfig:/ucrt64/lib/pkgconfig:${PKG_CONFIG_PATH}"
+cmake $CMAKE_GEN "${SCRIPT_DIR}/pulseview" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$PREFIX;/ucrt64/qt5-static" \
     -DSTATIC_PKGDEPS_LIBS=OFF \
     -DENABLE_DECODE=ON \
     -DENABLE_FLOW=OFF \
@@ -143,8 +153,8 @@ for dll in libglib-2.0-0.dll libglibmm-2.4-1.dll libgobject-2.0-0.dll \
     libsigc-2.0-0.dll libstdc++-6.dll libwinpthread-1.dll \
     libgcc_s_seh-1.dll libgmodule-2.0-0.dll libusb-1.0.dll libhidapi-0.dll \
     libintl-8.dll libiconv-2.dll libpcre2-8-0.dll libffi-8.dll \
-    libzip.dll libbz2-1.dll liblzma-5.dll zlib1.dll libzstd.dll libpython3.14.dll; do
-    cp "/mingw64/bin/$dll" "$PVDIR/" 2>/dev/null || true
+    libzip.dll libbz2-1.dll liblzma-5.dll zlib1.dll libz-1.dll libzstd.dll libpython3.14.dll; do
+    cp "/ucrt64/bin/$dll" "$PVDIR/" 2>/dev/null || true
 done
 
 # Create run.bat for build dir
@@ -202,13 +212,13 @@ if [ $PACKAGE -eq 1 ]; then
         libusb-1.0.dll libhidapi-0.dll \
         libintl-8.dll libiconv-2.dll libpcre2-8-0.dll libffi-8.dll \
         libzip.dll libbz2-1.dll liblzma-5.dll \
-        zlib1.dll libzstd.dll libpython3.14.dll; do
-        cp "/mingw64/bin/$dll" "$DIST_DIR/" 2>/dev/null || true
+        zlib1.dll libz-1.dll libzstd.dll libpython3.14.dll; do
+        cp "/ucrt64/bin/$dll" "$DIST_DIR/" 2>/dev/null || true
     done
 
     # 4. Copy Python standard library (needed for protocol decoders)
     echo "  Python standard library..."
-    PYTHON_SRC="/mingw64/lib/python3.14"
+    PYTHON_SRC="/ucrt64/lib/python3.14"
     if [ -d "$PYTHON_SRC" ]; then
         mkdir -p "$DIST_DIR/python-portable/lib/python3.14"
         if [ -d "$PYTHON_SRC/lib-dynload" ]; then
@@ -248,28 +258,11 @@ if [ $PACKAGE -eq 1 ]; then
         echo "    $(ls "$DIST_DIR/decoders" | wc -l) decoders"
     fi
 
-    # 6. Create run.bat
-    cat > "$DIST_DIR/run.bat" << 'EOF'
-@echo off
-cd /d "%~dp0"
-set "PATH=%~dp0;%PATH%"
-set "PYTHONHOME=%~dp0python-portable"
-set "SIGROKDECODE_DIR=%~dp0decoders"
-echo Starting LogicAnalyzer...
-LogicAnalyzer.exe
-if %ERRORLEVEL% neq 0 (
-    echo.
-    echo LogicAnalyzer exited with error code %ERRORLEVEL%
-    pause
-)
-EOF
-    echo "  run.bat"
-
     echo ""
     echo "===== PACKAGE COMPLETE ====="
     echo "  $DIST_DIR/"
     echo ""
     echo "To distribute: copy the entire dist/LogicAnalyzer/ folder."
-    echo "To run: double-click run.bat or LogicAnalyzer.exe"
+    echo "To run: double-click LogicAnalyzer.exe"
 fi
 
