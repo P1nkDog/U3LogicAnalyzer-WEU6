@@ -2325,7 +2325,7 @@ namespace pv
 
 		void MainBar::on_action_version_info_triggered()
 		{
-			QString softwareVersion = "0.5 based on pulseview 0.5.0-git-7e5c839";
+			QString softwareVersion = "0.5.2 based on pulseview 0.5.0";
 			QString firmwareVersion;
 			QString fpgaVersion;
 			QString text;

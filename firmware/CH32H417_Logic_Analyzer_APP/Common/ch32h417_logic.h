@@ -47,7 +47,7 @@ extern "C"
 /* V5F PFIC priority encoding (CSR 0x804=0x0F: 8-level nesting, bit[7:5]=preempt, bit[4]=sub) */
 #define V5F_IRQ_PRIO(preempt, sub) ((uint8_t)((((preempt) & 0x07u) << 5) | (((sub) & 0x01u) << 4)))
 
-#define SOFTWARE_VERSION    0x00
+#define SOFTWARE_VERSION    0x01
 #define HARDWARE_VERSION    0x02
 
 #define LOGIC_RAM_OVER      0x01                                                /* Logic RAM overflow */
